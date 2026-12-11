@@ -5,7 +5,8 @@ import java.math.BigDecimal;
 
 /**
  * One option contract's quote, activity and Greeks. Greeks and IV are nullable because providers
- * leave them out for contracts they cannot model.
+ * leave them out for contracts they cannot model. Charm and vanna are null unless the chain was
+ * read with them.
  */
 public record OptionContractSnapshot(
         OccSymbol symbol,
@@ -18,11 +19,19 @@ public record OptionContractSnapshot(
         BigDecimal theta,
         BigDecimal vega,
         BigDecimal rho,
+        BigDecimal charm,
+        BigDecimal vanna,
         Long volume,
         Long openInterest,
         Long previousOpenInterest,
         BigDecimal totalPremium,
         DataProvenance provenance) {
+
+    /** This contract with charm and vanna filled in. */
+    public OptionContractSnapshot withCharmAndVanna(BigDecimal charm, BigDecimal vanna) {
+        return new OptionContractSnapshot(symbol, bid, ask, last, impliedVolatility, delta, gamma, theta, vega,
+                rho, charm, vanna, volume, openInterest, previousOpenInterest, totalPremium, provenance);
+    }
 
     /** Midpoint of bid and ask, or null when either side is missing or the market is crossed. */
     public BigDecimal mid() {

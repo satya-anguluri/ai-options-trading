@@ -9,25 +9,38 @@ import static com.aioptionstrading.marketdata.unusualwhales.UwJson.text;
 import static com.aioptionstrading.marketdata.unusualwhales.UwJson.whole;
 
 import com.aioptionstrading.market.OccSymbol;
+import com.aioptionstrading.marketdata.CompanyFinancials;
+import com.aioptionstrading.marketdata.CompanyFinancials.BalanceSheet;
+import com.aioptionstrading.marketdata.CompanyFinancials.CashFlowStatement;
+import com.aioptionstrading.marketdata.CompanyFinancials.IncomeStatement;
+import com.aioptionstrading.marketdata.CompanyFinancials.Period;
+import com.aioptionstrading.marketdata.CompanyFinancials.ReportedEarnings;
 import com.aioptionstrading.marketdata.DataProvenance;
 import com.aioptionstrading.marketdata.EarningsReport;
 import com.aioptionstrading.marketdata.EconomicEvent;
 import com.aioptionstrading.marketdata.FlowAlert;
+import com.aioptionstrading.marketdata.GreekExposure;
 import com.aioptionstrading.marketdata.ImpliedVolatilityPoint;
 import com.aioptionstrading.marketdata.MarketTidePoint;
 import com.aioptionstrading.marketdata.NewsHeadline;
 import com.aioptionstrading.marketdata.OptionContractSnapshot;
+import com.aioptionstrading.marketdata.StrikeExposure;
 import com.aioptionstrading.marketdata.UnderlyingQuote;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.time.Clock;
 import java.time.Instant;
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -40,6 +53,8 @@ public class UnusualWhalesMarketData {
 
     /** The provider's page size cap for option contracts. */
     static final int CONTRACT_PAGE_SIZE = 500;
+    /** The provider's page size cap for exposures by strike. */
+    static final int EXPOSURE_PAGE_SIZE = 500;
     static final int MAX_FLOW_ALERTS = 200;
     static final int MAX_HEADLINES = 100;
 
@@ -88,7 +103,7 @@ public class UnusualWhalesMarketData {
             contracts.add(new OptionContractSnapshot(contract, decimal(row, "nbbo_bid"), decimal(row, "nbbo_ask"),
                     decimal(row, "last_price"), decimal(row, "implied_volatility"), decimal(row, "delta"),
                     decimal(row, "gamma"), decimal(row, "theta"), decimal(row, "vega"), decimal(row, "rho"),
-                    whole(row, "volume"), whole(row, "open_interest"), whole(row, "prev_oi"),
+                    null, null, whole(row, "volume"), whole(row, "open_interest"), whole(row, "prev_oi"),
                     decimal(row, "total_premium"), provenance(path, instant(row, "last_tape_time"))));
         }
         if (unreadable > 0) {
@@ -100,6 +115,166 @@ public class UnusualWhalesMarketData {
     /** A ticker's option contracts. {@code complete} is false when paging stopped early. */
     public record OptionChain(String ticker, List<OptionContractSnapshot> contracts, boolean complete,
             int skippedRows) {
+    }
+
+    /**
+     * The same chain as {@link #optionChain} for one expiry, with each contract's charm and vanna
+     * joined in by option symbol from the per-strike Greeks endpoint. Contracts that endpoint does
+     * not list keep null charm and vanna.
+     */
+    public OptionChain optionChainWithCharmAndVanna(String ticker, LocalDate expiry, int maxPages) {
+        Objects.requireNonNull(expiry, "charm and vanna are read one expiry at a time");
+        OptionChain chain = optionChain(ticker, expiry, maxPages);
+        Map<OccSymbol, BigDecimal[]> secondOrder = charmAndVanna(chain.ticker(), expiry);
+        List<OptionContractSnapshot> joined = new ArrayList<>(chain.contracts().size());
+        int unmatched = 0;
+        for (OptionContractSnapshot contract : chain.contracts()) {
+            BigDecimal[] greeks = secondOrder.get(contract.symbol());
+            if (greeks == null) {
+                unmatched++;
+                joined.add(contract);
+            } else {
+                joined.add(contract.withCharmAndVanna(greeks[0], greeks[1]));
+            }
+        }
+        if (unmatched > 0) {
+            log.info("{} of {} {} contracts expiring {} had no charm or vanna", unmatched, joined.size(),
+                    chain.ticker(), expiry);
+        }
+        return new OptionChain(chain.ticker(), List.copyOf(joined), chain.complete(), chain.skippedRows());
+    }
+
+    /** Charm and vanna by contract from the per-strike Greeks of one expiry. */
+    private Map<OccSymbol, BigDecimal[]> charmAndVanna(String symbol, LocalDate expiry) {
+        String path = "/api/stock/" + symbol + "/greeks";
+        Map<OccSymbol, BigDecimal[]> out = new HashMap<>();
+        for (JsonNode row : rows(client.getData(path, Map.of("expiry", expiry.toString())))) {
+            for (String side : List.of("call", "put")) {
+                OccSymbol contract = occ(text(row, side + "_option_symbol"));
+                if (contract == null || !expiry.equals(contract.expiration())) {
+                    continue;
+                }
+                out.put(contract, new BigDecimal[] {decimal(row, side + "_charm"), decimal(row, side + "_vanna")});
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Market makers' gamma, delta, charm and vanna exposure at every strike of a ticker, in
+     * ascending strike order. Reads pages of 500 until an empty page, as the provider asks, so a
+     * wide chain is complete only when {@code complete} is true.
+     *
+     * @param tradingDate the market date, or null for the latest
+     * @param maxPages    the most pages to read
+     */
+    public ExposureProfile greekExposureByStrike(String ticker, LocalDate tradingDate, int maxPages) {
+        String symbol = UnusualWhalesClient.ticker(ticker);
+        String path = "/api/stock/" + symbol + "/spot-exposures/strike";
+        Map<String, Object> query = new LinkedHashMap<>();
+        if (tradingDate != null) {
+            query.put("date", tradingDate.toString());
+        }
+        UnusualWhalesClient.Paged paged = client.getAllPages(path, query, EXPOSURE_PAGE_SIZE, maxPages,
+                UnusualWhalesClient.PageEnd.EMPTY_PAGE);
+        List<StrikeExposure> strikes = new ArrayList<>();
+        int unreadable = 0;
+        for (JsonNode row : paged.items()) {
+            BigDecimal strike = decimal(row, "strike");
+            if (strike == null) {
+                unreadable++;
+                continue;
+            }
+            strikes.add(new StrikeExposure(symbol, strike, decimal(row, "price"), exposure(row, "gamma"),
+                    exposure(row, "delta"), exposure(row, "charm"), exposure(row, "vanna"),
+                    provenance(path, instant(row, "time"))));
+        }
+        if (unreadable > 0) {
+            log.warn("Skipped {} exposure rows from {} without a strike", unreadable, path);
+        }
+        strikes.sort(Comparator.comparing(StrikeExposure::strike));
+        return new ExposureProfile(symbol, tradingDate, List.copyOf(strikes), paged.complete(), unreadable);
+    }
+
+    /**
+     * Greek exposure by strike for one ticker and date. {@code complete} is false when paging stopped
+     * at the page cap, which leaves the totals short.
+     *
+     * @param tradingDate the date asked for, or null when the provider's latest was used
+     */
+    public record ExposureProfile(String ticker, LocalDate tradingDate, List<StrikeExposure> strikes,
+            boolean complete, int skippedRows) {
+
+        /** Net gamma exposure by open interest across the strikes that report both sides. */
+        public BigDecimal totalGammaByOpenInterest() {
+            return total(strike -> strike.gamma().byOpenInterest());
+        }
+
+        /** Net gamma exposure by volume across the strikes that report both sides. */
+        public BigDecimal totalGammaByVolume() {
+            return total(strike -> strike.gamma().byVolume());
+        }
+
+        private BigDecimal total(Function<StrikeExposure, BigDecimal> value) {
+            BigDecimal sum = null;
+            for (StrikeExposure strike : strikes) {
+                BigDecimal part = value.apply(strike);
+                if (part != null) {
+                    sum = sum == null ? part : sum.add(part);
+                }
+            }
+            return sum;
+        }
+    }
+
+    private static GreekExposure exposure(JsonNode row, String greek) {
+        return new GreekExposure(decimal(row, "call_" + greek + "_oi"), decimal(row, "put_" + greek + "_oi"),
+                decimal(row, "call_" + greek + "_vol"), decimal(row, "put_" + greek + "_vol"),
+                decimal(row, "call_" + greek + "_ask"), decimal(row, "call_" + greek + "_bid"),
+                decimal(row, "put_" + greek + "_ask"), decimal(row, "put_" + greek + "_bid"));
+    }
+
+    /** A company's income statements, balance sheets, cash flows and earnings, newest first. */
+    public CompanyFinancials financials(String ticker) {
+        String symbol = UnusualWhalesClient.ticker(ticker);
+        String path = "/api/stock/" + symbol + "/financials";
+        JsonNode data = client.getData(path, Map.of());
+        List<IncomeStatement> income = statements(data, "income_statements", row -> new IncomeStatement(
+                date(row, "fiscal_date_ending"), Period.of(text(row, "report_type")), text(row, "reported_currency"),
+                decimal(row, "total_revenue"), decimal(row, "gross_profit"), decimal(row, "operating_income"),
+                decimal(row, "net_income"), decimal(row, "ebitda")), IncomeStatement::fiscalPeriodEnd);
+        List<BalanceSheet> balance = statements(data, "balance_sheets", row -> new BalanceSheet(
+                date(row, "fiscal_date_ending"), Period.of(text(row, "report_type")), text(row, "reported_currency"),
+                decimal(row, "total_assets"), decimal(row, "total_liabilities"),
+                decimal(row, "total_shareholder_equity"), decimal(row, "cash_and_cash_equivalents"),
+                decimal(row, "long_term_debt"), decimal(row, "common_stock_shares_outstanding")),
+                BalanceSheet::fiscalPeriodEnd);
+        List<CashFlowStatement> cash = statements(data, "cash_flows", row -> new CashFlowStatement(
+                date(row, "fiscal_date_ending"), Period.of(text(row, "report_type")), text(row, "reported_currency"),
+                decimal(row, "operating_cashflow"), decimal(row, "capital_expenditures"),
+                decimal(row, "dividend_payout")), CashFlowStatement::fiscalPeriodEnd);
+        List<ReportedEarnings> earnings = statements(data, "earnings", row -> new ReportedEarnings(
+                date(row, "fiscal_date_ending"), Period.of(text(row, "report_type")), date(row, "report_date"),
+                decimal(row, "reported_eps"), decimal(row, "estimated_eps"), decimal(row, "surprise"),
+                decimal(row, "surprise_percentage")), ReportedEarnings::fiscalPeriodEnd);
+        return new CompanyFinancials(symbol, income, balance, cash, earnings, provenance(path, null));
+    }
+
+    /** Rows of one statement list that carry a period end, newest first. */
+    private static <T> List<T> statements(JsonNode data, String field, Function<JsonNode, T> read,
+            Function<T, LocalDate> periodEnd) {
+        List<T> out = new ArrayList<>();
+        JsonNode list = data == null ? null : data.get(field);
+        if (list != null && list.isArray()) {
+            for (JsonNode row : list) {
+                T statement = read.apply(row);
+                if (periodEnd.apply(statement) != null) {
+                    out.add(statement);
+                }
+            }
+        }
+        out.sort(Comparator.comparing(periodEnd).reversed());
+        return List.copyOf(out);
     }
 
     /** Implied volatility at standard horizons, with its percentile and expected move. */

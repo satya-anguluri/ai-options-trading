@@ -1,0 +1,5 @@
+{"data":[
+{"strike":"185.0","date":"2024-02-01T00:00:00.000Z","expiry":"2024-02-02T00:00:00.000Z","call_option_symbol":"AAPL240202C00185000","call_charm":"9.32","call_vanna":"-0.91","call_delta":"0.5","call_gamma":"0.0051","call_theta":"-0.62","call_vega":"0.15","call_rho":"0.0321","call_volatility":"0.3","put_option_symbol":"AAPL240202P00185000","put_charm":"9.10","put_vanna":"-0.88","put_delta":"-0.51","put_gamma":"0.005","put_theta":"-0.62","put_vega":"0.15","put_rho":"-0.022","put_volatility":"0.29"},
+{"strike":"150.0","date":"2024-02-01T00:00:00.000Z","expiry":"2024-02-02T00:00:00.000Z","call_option_symbol":"AAPL240202C00150000","call_charm":"0.01","call_vanna":"0.02","put_option_symbol":"AAPL240202P00150000","put_charm":null,"put_vanna":"0.12"},
+{"strike":"175.0","date":"2024-02-01T00:00:00.000Z","expiry":"2024-02-02T00:00:00.000Z","call_option_symbol":"","put_option_symbol":"NOT-A-SYMBOL","put_charm":"1","put_vanna":"1"}
+]}

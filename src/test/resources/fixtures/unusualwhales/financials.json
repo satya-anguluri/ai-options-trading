@@ -1,0 +1,16 @@
+{"data":{
+"income_statements":[
+{"fiscal_date_ending":"2023-09-30","report_type":"annual","reported_currency":"USD","total_revenue":"383285000000","gross_profit":"169148000000","operating_income":"114301000000","net_income":"96995000000","ebitda":"125820000000"},
+{"fiscal_date_ending":"2023-12-30","report_type":"quarterly","reported_currency":"USD","total_revenue":"119575000000","gross_profit":"54855000000","operating_income":"40373000000","net_income":"33916000000","ebitda":null},
+{"fiscal_date_ending":null,"report_type":"quarterly","reported_currency":"USD","total_revenue":"1"}
+],
+"balance_sheets":[
+{"fiscal_date_ending":"2023-12-30","report_type":"quarterly","reported_currency":"USD","total_assets":"353514000000","total_liabilities":"279414000000","total_shareholder_equity":"74100000000","cash_and_cash_equivalents":"40760000000","long_term_debt":"95088000000","common_stock_shares_outstanding":"15460223000"}
+],
+"cash_flows":[
+{"fiscal_date_ending":"2023-12-30","report_type":"quarterly","reported_currency":"USD","operating_cashflow":"39895000000","capital_expenditures":"2392000000","dividend_payout":"3825000000"}
+],
+"earnings":[
+{"fiscal_date_ending":"2023-12-31","report_type":"quarterly","report_date":"2024-02-01","reported_eps":"2.18","estimated_eps":"2.1","surprise":"0.08","surprise_percentage":"3.8095"}
+]
+}}

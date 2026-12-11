@@ -84,6 +84,22 @@ public class UnusualWhalesClient {
      * at the first page with fewer than {@code pageSize} rows.
      */
     public Paged getAllPages(String path, Map<String, ?> query, int pageSize, int maxPages) {
+        return getAllPages(path, query, pageSize, maxPages, PageEnd.SHORT_PAGE);
+    }
+
+    /** How a paged endpoint marks its last page. */
+    public enum PageEnd {
+        /** A page with fewer than {@code limit} rows is the last one. */
+        SHORT_PAGE,
+        /** Only an empty page ends the walk; a short page may still be followed by more rows. */
+        EMPTY_PAGE
+    }
+
+    /**
+     * Reads every page of a {@code limit}/{@code page} endpoint, up to {@code maxPages}, stopping as
+     * {@code end} says. A 503 on a page is retried on that same page by {@link #get}.
+     */
+    public Paged getAllPages(String path, Map<String, ?> query, int pageSize, int maxPages, PageEnd end) {
         if (pageSize < 1 || maxPages < 1) {
             throw new IllegalArgumentException("pageSize and maxPages must be positive");
         }
@@ -97,7 +113,8 @@ public class UnusualWhalesClient {
                 throw new UnusualWhalesException(path, 200, "Expected a list from " + path);
             }
             data.forEach(items::add);
-            if (data.size() < pageSize) {
+            boolean last = end == PageEnd.EMPTY_PAGE ? data.isEmpty() : data.size() < pageSize;
+            if (last) {
                 return new Paged(List.copyOf(items), true);
             }
         }
