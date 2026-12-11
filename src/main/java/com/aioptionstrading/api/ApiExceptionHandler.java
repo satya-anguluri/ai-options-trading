@@ -2,6 +2,7 @@ package com.aioptionstrading.api;
 
 import com.aioptionstrading.common.NotFoundException;
 import com.aioptionstrading.config.TradingModeViolationException;
+import com.aioptionstrading.risk.IllegalKillSwitchTransitionException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -19,6 +20,11 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
 
     @ExceptionHandler(TradingModeViolationException.class)
     ProblemDetail tradingModeViolation(TradingModeViolationException e) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, e.getMessage());
+    }
+
+    @ExceptionHandler(IllegalKillSwitchTransitionException.class)
+    ProblemDetail killSwitchTransition(IllegalKillSwitchTransitionException e) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, e.getMessage());
     }
 }
