@@ -72,3 +72,15 @@ trading:
     credentials:
       key-id: ${TRADING_LIVE_BROKER_KEY_ID:}
       secret: ${TRADING_LIVE_BROKER_SECRET:}
+
+# Unusual Whales market data. Off unless UW_ENABLED=true. The token only ever comes from the
+# UW_API_TOKEN environment variable (or a secret mapped to it); never put it in a file.
+# Set UW_MONTHLY_REQUEST_BUDGET a little under your plan's monthly allowance (for example 24000 on
+# API Options Starter) and leave it empty on unlimited plans. Streaming needs a plan with websockets.
+integrations:
+  unusual-whales:
+    enabled: ${UW_ENABLED:false}
+    token: ${UW_API_TOKEN:}
+    monthly-request-budget: ${UW_MONTHLY_REQUEST_BUDGET:}
+    stream:
+      enabled: ${UW_STREAM_ENABLED:false}

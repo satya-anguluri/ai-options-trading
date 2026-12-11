@@ -1,0 +1,100 @@
+# Unusual Whales market data (INT-002)
+
+The platform reads market data from Unusual Whales over REST, and can also stream it over a
+websocket. Everything is off by default and needs your own API token.
+
+## Set it up
+
+| Variable | What it does |
+| --- | --- |
+| `UW_ENABLED` | `true` turns the integration on. Default `false`. |
+| `UW_API_TOKEN` | Your API token. Only ever set it as an environment variable or secret, never in a file. |
+| `UW_MONTHLY_REQUEST_BUDGET` | The most REST requests to send per calendar month (New York time). Set it a little under your plan's monthly allowance; leave it empty on an unlimited plan. |
+| `UW_STREAM_ENABLED` | `true` connects the websocket stream at startup. Needs a plan that includes websockets. |
+
+Starting with `UW_ENABLED=true` and no token stops startup with a message naming `UW_API_TOKEN`.
+
+Use one token per machine. The provider drops connections when the same token streams from two
+places at once.
+
+## What the code does
+
+| Piece | Class |
+| --- | --- |
+| REST client: auth headers, bounded retries with backoff (honours `Retry-After`), monthly budget, at most 3 requests in flight, path and ticker checks | `UnusualWhalesClient` |
+| Normalized data with source endpoint, provider timestamp and receive time (`DataProvenance`) | `UnusualWhalesMarketData` |
+| Websocket stream: joins channels, reconnects with capped backoff, rejoins, drops duplicates, reports gaps | `UnusualWhalesStream` |
+| Provider health (UP, DEGRADED, DOWN) on `/actuator/health` as `unusualWhales`; not part of readiness, so an outage marks data degraded without taking the service offline | `ProviderHealth`, `UnusualWhalesHealthIndicator` |
+| Which endpoints your plan includes, checked live | `EntitlementProbe` |
+
+Errors are typed: `AuthenticationFailed` (401), `NotEntitled` (403, the plan lacks the endpoint),
+`InvalidRequest` (400/404/422), `QuotaExceeded` (local budget used up, or still rate limited after
+retries) and `Unavailable` (server errors or no response after retries). Only rate limits, server
+errors and network failures are retried.
+
+The token is sent only in the `Authorization` header (REST) and the connection URL (websocket). It
+is left out of logs, error messages, health details and `toString()`, and the tests check that.
+
+## Normalized data
+
+| Data | Endpoint | Platform type | Freshness taken from |
+| --- | --- | --- | --- |
+| Stock or ETF price state | `/api/stock/{ticker}/stock-state` | `UnderlyingQuote` | `tape_time` |
+| Option quotes, Greeks, IV, volume, open interest | `/api/stock/{ticker}/option-contracts` (paged, 500 a page) | `OptionContractSnapshot` | `last_tape_time` |
+| IV term structure, percentile, expected move | `/api/stock/{ticker}/interpolated-iv` | `ImpliedVolatilityPoint` | trading date close |
+| Unusual options flow | `/api/option-trades/flow-alerts` and the `flow-alerts` channel | `FlowAlert` | `created_at` / `executed_at` |
+| Market-wide net premium | `/api/market/market-tide` | `MarketTidePoint` | `timestamp` |
+| News | `/api/news/headlines` | `NewsHeadline` | `created_at` |
+| Earnings | `/api/earnings/{ticker}` | `EarningsReport` | none given |
+| Economic events, FOMC, Fed speakers | `/api/market/economic-calendar` | `EconomicEvent` | none given |
+
+A value with no provider timestamp counts as stale (`DataProvenance.isStaleAt`), because its
+freshness cannot be shown.
+
+## Verified, assumed and missing
+
+**Verified against the provider's documentation** (October to December 2026): the base URL, the
+`Authorization: Bearer` and `UW-CLIENT-API-ID` headers, the endpoint paths and fields above, the
+403 code `api_feature_access_required`, and the websocket URL, join message and frame format.
+
+**Not yet verified against live responses.** The tests use fixtures built from the documentation's
+examples (`src/test/resources/fixtures/unusualwhales`). Run the live smoke test once you have a
+token and update the fixtures and this page with what it finds:
+
+```bash
+UW_LIVE_SMOKE_TEST=true UW_API_TOKEN=... mvn -B verify -Dit.test=UnusualWhalesLiveSmokeIT
+```
+
+It reads SPY's price, then calls each endpoint once and prints whether your plan includes it. It
+uses about a dozen requests and never runs in CI.
+
+**Plan entitlements, from the provider's documentation** (check the pricing page; the code does not
+assume any plan):
+
+- Websocket streaming needs the API Advanced plan or above.
+- Gamma exposure (`spot-exposures`, `greek-exposure`) and predictions need API Basic or above.
+- Options Starter caps requests per month. Basic and Advanced allow 3 requests at a time.
+
+**Gaps, not built yet:**
+
+- **MCP.** The provider's MCP server is for AI assistants to query the same data. The platform uses
+  REST directly, so there is no MCP adapter in the service. An assistant can be pointed at the MCP
+  server separately, with its own token.
+- **Exposures and fundamentals.** `/api/stock/{ticker}/spot-exposures/strike` and
+  `/api/stock/{ticker}/financials` are probed for entitlement but not yet normalized. Their field
+  lists should come from live responses.
+- **Charm and vanna.** These come from `/api/stock/{ticker}/greeks` and are not yet joined onto
+  option snapshots.
+- **Stream normalization.** Streamed messages arrive as raw JSON with provenance; only flow alerts
+  have a mapper so far.
+- **AWS.** The token is not yet wired into the ECS task's secrets.
+- **Trial evaluation.** Comparing decisions with and without this data needs the strategy pipeline
+  to run on recorded market data; that follows once a subscription is active.
+
+## Licensing and retention
+
+The provider's terms say API plans are for personal use and that redistribution is not allowed;
+commercial use needs a business plan. Do not commit recorded responses beyond small test fixtures,
+and do not expose this data through the platform's own API to anyone else. The provider does not
+resend websocket messages missed during a disconnect, so the stream reports each gap and callers
+should backfill over REST.

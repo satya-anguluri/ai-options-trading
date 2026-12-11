@@ -1,0 +1,4 @@
+{"data":[
+{"created_at":"2023-04-15T16:30:00.000Z","headline":"Company XYZ Reports Better Than Expected Earnings","source":"BusinessWire","is_major":true,"sentiment":"positive","tickers":["XYZ","EXMP"],"tags":["earnings","tech"],"meta":{}},
+{"created_at":"2023-04-15T16:31:00.000Z","headline":"","source":"MarketNews"}
+]}
