@@ -84,27 +84,31 @@ public final class SignalTrial {
         return new Arm(regime, outlook, ranker.rank(evaluations, regime, portfolio));
     }
 
-    /** The mean IV of the call and put nearest the money at the expiry nearest the target days. */
+    /**
+     * The mean IV of the call and put nearest the money, at the future expiry nearest the target
+     * days among those that have a positive IV, so one expiry without IVs does not hide the rest.
+     */
     Optional<Outlook> atTheMoneyOutlook(ChainSnapshot chain) {
-        Optional<LocalDate> expiry = chain.expirations().stream()
+        return chain.expirations().stream()
                 .filter(e -> chain.daysToExpiry(e) > 0)
-                .min(Comparator.comparingLong((LocalDate e) -> Math.abs(chain.daysToExpiry(e) - baselineTargetDays)));
-        if (expiry.isEmpty()) {
-            return Optional.empty();
-        }
+                .sorted(Comparator.comparingLong((LocalDate e) -> Math.abs(chain.daysToExpiry(e) - baselineTargetDays))
+                        .thenComparing(Comparator.naturalOrder()))
+                .map(e -> atTheMoneyIv(chain, e).map(iv -> new Outlook(0.0, iv,
+                        "chain at-the-money IV, " + chain.daysToExpiry(e) + " days, zero drift")))
+                .flatMap(Optional::stream)
+                .findFirst();
+    }
+
+    private static Optional<Double> atTheMoneyIv(ChainSnapshot chain, LocalDate expiry) {
         List<Double> ivs = new ArrayList<>();
         for (OptionRight right : OptionRight.values()) {
-            chain.options(expiry.get(), right).stream()
+            chain.options(expiry, right).stream()
                     .filter(q -> q.impliedVolatility() != null && q.impliedVolatility().signum() > 0)
                     .min(Comparator.comparing((OptionQuote q) -> q.strike().subtract(chain.underlyingPrice()).abs()))
                     .ifPresent(q -> ivs.add(q.impliedVolatility().doubleValue()));
         }
-        if (ivs.isEmpty()) {
-            return Optional.empty();
-        }
-        double iv = ivs.stream().mapToDouble(Double::doubleValue).average().orElseThrow();
-        return Optional.of(new Outlook(0.0, iv, "chain at-the-money IV, " + chain.daysToExpiry(expiry.get())
-                + " days, zero drift"));
+        return ivs.isEmpty() ? Optional.empty()
+                : Optional.of(ivs.stream().mapToDouble(Double::doubleValue).average().orElseThrow());
     }
 
     /** One arm's inputs and ranking. */

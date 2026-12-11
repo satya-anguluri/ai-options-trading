@@ -46,6 +46,7 @@ class UnusualWhalesChainMapperTest {
                         contract("AAPL240216C00185000", "3.10", "3.20"),
                         contract("AAPL240216P00185000", "2.90", "2.80"),
                         contract("AAPL240216P00150000", null, "0.05"),
+                        contract("AAPL240216P00140000", "0", "0.05"),
                         contract("AAPL1240216C00185000", "3.00", "3.30")));
 
         assertThat(mapped.chain().underlying()).isEqualTo("AAPL");
@@ -58,7 +59,8 @@ class UnusualWhalesChainMapperTest {
         assertThat(kept.volume()).isEqualTo(120);
         assertThat(kept.openInterest()).isZero();
         assertThat(kept.impliedVolatility()).isEqualByComparingTo("0.30");
-        assertThat(mapped.withoutQuote()).isEqualTo(2);
+        // Crossed, missing bid, and a zero bid with no buyer.
+        assertThat(mapped.withoutQuote()).isEqualTo(3);
         assertThat(mapped.otherRoot()).isEqualTo(1);
         assertThat(mapped.unreadable()).isEqualTo(2);
         assertThat(mapped.chainComplete()).isTrue();
@@ -82,6 +84,33 @@ class UnusualWhalesChainMapperTest {
         assertThatThrownBy(() -> UnusualWhalesChainMapper.toChainSnapshot(quote(null, RECEIVED), chain(true)))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("AAPL");
+    }
+
+    @Test
+    void indexRootsWithDifferentSettlementAreNeverMixed() {
+        UnderlyingQuote spx = new UnderlyingQuote("SPX", new BigDecimal("5000"), null, null, null, null, null,
+                "regular", source(RECEIVED));
+        UnusualWhalesMarketData.OptionChain both = new UnusualWhalesMarketData.OptionChain("SPX", List.of(
+                spxContract("SPX240315C05000000"), spxContract("SPX240315P05000000"),
+                spxContract("SPXW240315C05000000"), spxContract("SPXW240315C05010000"),
+                spxContract("SPXW240315P05000000")), true, 0);
+
+        UnusualWhalesChainMapper.Mapped monthly = UnusualWhalesChainMapper.toChainSnapshot(spx, both);
+        assertThat(monthly.chain().options()).extracting(q -> q.symbol().root()).containsOnly("SPX").hasSize(2);
+        assertThat(monthly.otherRoot()).isEqualTo(3);
+
+        UnusualWhalesChainMapper.Mapped weekly = UnusualWhalesChainMapper.toChainSnapshot(spx, both, "SPXW");
+        assertThat(weekly.chain().options()).extracting(q -> q.symbol().root()).containsOnly("SPXW").hasSize(3);
+        assertThat(weekly.otherRoot()).isEqualTo(2);
+
+        assertThatThrownBy(() -> UnusualWhalesChainMapper.toChainSnapshot(spx, both, "SPX1"))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    private static OptionContractSnapshot spxContract(String symbol) {
+        return new OptionContractSnapshot(OccSymbol.parse(symbol), new BigDecimal("40"), new BigDecimal("41"), null,
+                new BigDecimal("0.15"), null, null, null, null, null, null, null, 10L, 100L, null, null,
+                source(RECEIVED), null);
     }
 
     @Test

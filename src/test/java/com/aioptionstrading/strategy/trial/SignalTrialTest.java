@@ -21,6 +21,7 @@ import com.aioptionstrading.strategy.evaluation.StrategyRanker;
 import com.aioptionstrading.strategy.evaluation.StrategyRegistry;
 import com.aioptionstrading.strategy.evaluation.TestChains;
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -104,5 +105,28 @@ class SignalTrialTest {
 
         assertThatThrownBy(() -> trial.run(bare, holdings, portfolio, regime, null, "unusual_whales", List.of()))
                 .isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    void anExpiryWithoutIvIsSkippedForTheNextOneThatHasIt() {
+        LocalDate nearest = chain.expirations().stream()
+                .min(java.util.Comparator.comparingLong(e -> Math.abs(chain.daysToExpiry(e) - 30)))
+                .orElseThrow();
+        List<OptionQuote> partial = chain.options().stream()
+                .map(q -> !q.expiration().equals(nearest) ? q
+                        : new OptionQuote(q.symbol(), q.bid(), q.ask(), null, q.delta(), q.gamma(), q.theta(),
+                                q.vega(), q.volume(), q.openInterest(), q.multiplier()))
+                .toList();
+        ChainSnapshot gappy = new ChainSnapshot(chain.underlying(), chain.underlyingPrice(), chain.asOf(),
+                chain.tradeDate(), partial);
+
+        Outlook outlook = trial.atTheMoneyOutlook(gappy).orElseThrow();
+
+        assertThat(outlook.source()).doesNotContain(chain.daysToExpiry(nearest) + " days");
+        assertThat(outlook.annualVolatility()).isPositive();
+        SignalTrial.Comparison comparison = trial.run(gappy, holdings, portfolio,
+                new MarketRegime(Direction.BULLISH, Volatility.NORMAL), null, "unusual_whales", List.of());
+        assertThat(comparison.baseline().outlook().source()).startsWith("chain at-the-money IV");
+        assertThat(comparison.notes()).noneMatch(n -> n.contains("no at-the-money IV"));
     }
 }

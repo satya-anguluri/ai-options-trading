@@ -104,9 +104,17 @@ assume any plan):
 option chain, IV term structure and recent flow alerts, about four requests plus one per extra
 page of 500 contracts. It returns:
 
-- **A chain snapshot** for `CandidateGenerator` (`UnusualWhalesChainMapper`). Contracts without a
-  usable two-sided quote, and adjusted roots whose deliverable may not be 100 shares, are left out
-  and counted. A price with no provider time is dated by when it arrived, and says so.
+- **A chain snapshot** for `CandidateGenerator` (`UnusualWhalesChainMapper`). It keeps one root:
+  the ticker's own by default, or its weekly root through `load(ticker, root, ...)`, such as SPXW
+  for SPX. SPX monthlies settle on the morning's opening prints and SPXW on the afternoon close,
+  and the payoff model assumes one settlement price per date, so the two are never mixed.
+  Contracts on other roots, and contracts without a two-sided quote (including a zero bid), are
+  left out and counted. A price with no provider time is dated by when it arrived, and says so.
+- **Freshness** (`InputFreshness`). IV points older than 4 days past their close, and flow alerts
+  outside the lookback or with no time, are left out before the signals are read. A price older
+  than 15 minutes, or with no tape time, makes `Inputs.fresh()` false; do not rank on it. Each
+  reason is listed in `Inputs.stale()`, and the price and IV provenance are kept on the inputs.
+  Research outside market hours should pass a longer price limit on purpose.
 - **Signals** (`WhalesSignals`): a `MarketRegime` and an `Outlook`, each with the evidence behind
   it. Volatility is high or low from the IV percentile at 30 days. Direction comes from flow:
   calls bought at the ask and puts sold at the bid count as bullish, the reverse as bearish. Too
