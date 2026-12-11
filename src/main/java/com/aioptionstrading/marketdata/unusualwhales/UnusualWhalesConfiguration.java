@@ -7,6 +7,7 @@ import java.time.Duration;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -52,12 +53,20 @@ public class UnusualWhalesConfiguration {
     }
 
     @Bean
+    @ConditionalOnMissingBean
+    @ConditionalOnProperty(prefix = "integrations.unusual-whales", name = {"enabled", "stream.enabled"},
+            havingValue = "true")
+    UwSocket.Connector unusualWhalesSocketConnector() {
+        return UwSocket.jdk(Duration.ofSeconds(10));
+    }
+
+    @Bean
     @ConditionalOnProperty(prefix = "integrations.unusual-whales", name = {"enabled", "stream.enabled"},
             havingValue = "true")
     UnusualWhalesStream unusualWhalesStream(UnusualWhalesProperties properties,
             ProviderHealth unusualWhalesProviderHealth, ObjectMapper json, Clock clock,
-            ScheduledExecutorService unusualWhalesReconnects) {
-        return new UnusualWhalesStream(properties, UwSocket.jdk(Duration.ofSeconds(10)), unusualWhalesProviderHealth,
+            ScheduledExecutorService unusualWhalesReconnects, UwSocket.Connector unusualWhalesSocketConnector) {
+        return new UnusualWhalesStream(properties, unusualWhalesSocketConnector, unusualWhalesProviderHealth,
                 json, clock, (task, delay) -> unusualWhalesReconnects.schedule(task, delay.toMillis(),
                         TimeUnit.MILLISECONDS));
     }
