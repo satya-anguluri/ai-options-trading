@@ -69,7 +69,9 @@ missing its required fields is skipped and counted in `unreadableRecords()`.
 | `news` | `NEWS` | `NewsHeadline` | `timestamp` |
 
 The stream labels its side-split exposure `_ask_vol` and `_bid_vol` where REST uses `_ask` and
-`_bid`, and its IV horizons are trading days where REST counts calendar days to expiry. Other
+`_bid`. Interpolated IV is the same data over both, with the same horizons (1 to 365 days, which
+the provider's websocket documentation calls trading days), so `WhalesSignalPolicy.targetDays`
+means the same either way. Other
 channels, such as quotes, greeks, SEC filings and futures, still arrive as raw messages through
 `subscribe(channelName, listener)`.
 

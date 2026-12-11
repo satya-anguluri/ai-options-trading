@@ -169,6 +169,10 @@ class StreamChannelTest {
         assertThat(StreamChannel.PRICE.read(raw("price:SPY", "{\"ticker\":\"SPY\",\"close\":\"0\"}"))).isNull();
         assertThat(StreamChannel.OPTION_TRADES.read(raw("option_trades", "{\"option_symbol\":\"nonsense\"}")))
                 .isNull();
+        assertThat(StreamChannel.OPTION_TRADES.read(
+                raw("option_trades", "{\"option_symbol\":\"TSLA251316C00355000\"}"))).isNull();
+        assertThat(StreamChannel.FLOW_ALERTS.read(
+                raw("flow-alerts", "{\"option_chain\":\"TSLA250231C00355000\"}"))).isNull();
         assertThat(StreamChannel.GEX_BY_STRIKE.read(raw("gex_strike:SPY", "{\"ticker\":\"SPY\"}"))).isNull();
         assertThat(StreamChannel.INTERPOLATED_IV.read(raw("interpolated_iv:AAPL", "{\"date\":\"2026-08-20\"}")))
                 .isNull();
