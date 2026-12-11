@@ -24,13 +24,14 @@ class StrategyEvaluatorTest {
     }
 
     @Test
-    void creditSpreadCapitalIsWidthLessCredit() {
+    void creditSpreadCapitalIsWidthLessCreditPlusEntryCost() {
         StrategyEvaluation e = evaluate(StrategyType.BULL_PUT_SPREAD,
                 TestChains.sell(get(chain, 45, OptionRight.PUT, 95)),
                 TestChains.buy(get(chain, 45, OptionRight.PUT, 90)));
         assertThat(e.payoff().netDebit()).isNegative();
         assertThat(e.capitalRequired()).isEqualByComparingTo(
-                new BigDecimal("500").add(e.payoff().netDebit()));
+                new BigDecimal("500").add(e.payoff().netDebit())
+                        .add(e.modeledValue().roundTripCost().divide(BigDecimal.valueOf(2))));
     }
 
     @Test

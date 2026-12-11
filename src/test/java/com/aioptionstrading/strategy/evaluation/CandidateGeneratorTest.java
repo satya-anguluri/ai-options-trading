@@ -56,4 +56,12 @@ class CandidateGeneratorTest {
         Leg bought = spread.legs().stream().filter(l -> l.side().sign() > 0).findFirst().orElseThrow();
         assertThat(sold.option().strike()).isGreaterThan(bought.option().strike());
     }
+
+    @Test
+    void sharesAlreadyCoveringCallsCannotCoverAnother() {
+        List<Candidate> candidates = generator.generate(TestChains.standard(),
+                new Holdings(100, BigDecimal.ZERO, 100));
+        assertThat(types(candidates)).contains(StrategyType.PROTECTIVE_PUT)
+                .doesNotContain(StrategyType.COVERED_CALL, StrategyType.COLLAR);
+    }
 }

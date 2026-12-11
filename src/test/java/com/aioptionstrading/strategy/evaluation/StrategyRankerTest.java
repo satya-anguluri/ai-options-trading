@@ -77,7 +77,8 @@ class StrategyRankerTest {
     void coveredCallNeedsNoNewCashForHeldShares() {
         StrategyEvaluation coveredCall = evaluateAll(new Holdings(100, BigDecimal.ZERO), new Outlook(0.2, 0.25, "t"))
                 .stream().filter(e -> e.type() == StrategyType.COVERED_CALL).findFirst().orElseThrow();
-        assertThat(StrategyRanker.cashRequired(coveredCall)).isEqualByComparingTo("0");
+        assertThat(StrategyRanker.cashRequired(coveredCall)).isEqualByComparingTo(
+                coveredCall.modeledValue().roundTripCost().divide(BigDecimal.valueOf(2)));
         assertThat(coveredCall.capitalRequired()).isGreaterThan(new BigDecimal("9000"));
     }
 
@@ -94,5 +95,23 @@ class StrategyRankerTest {
         double after = with.ranked().stream().filter(r -> r.evaluation().type() == StrategyType.BULL_CALL_SPREAD)
                 .findFirst().orElseThrow().score();
         assertThat(after).isEqualTo(before * 2, org.assertj.core.api.Assertions.within(1e-9));
+    }
+
+    @Test
+    void capitalIncludesEntryCosts() {
+        StrategyEvaluation longCall = evaluateAll(Holdings.cashOnly(new BigDecimal("20000")), new Outlook(0.35, 0.25, "t"))
+                .stream().filter(e -> e.type() == StrategyType.LONG_CALL).findFirst().orElseThrow();
+        BigDecimal entry = longCall.modeledValue().roundTripCost().divide(BigDecimal.valueOf(2));
+        assertThat(longCall.capitalRequired()).isEqualByComparingTo(longCall.payoff().netDebit().add(entry));
+        assertThat(StrategyRanker.cashRequired(longCall)).isGreaterThan(longCall.payoff().netDebit());
+    }
+
+    @Test
+    void heldSharesAreNotCountedTwiceForDelta() {
+        StrategyEvaluation coveredCall = evaluateAll(new Holdings(100, BigDecimal.ZERO), new Outlook(0.2, 0.25, "t"))
+                .stream().filter(e -> e.type() == StrategyType.COVERED_CALL).findFirst().orElseThrow();
+        // The strategy's own delta includes the 100 shares; the trade itself only sells a call.
+        assertThat(coveredCall.greeks().delta()).isGreaterThan(new BigDecimal("50"));
+        assertThat(StrategyRanker.incrementalDelta(coveredCall)).isNegative();
     }
 }

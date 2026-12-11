@@ -62,7 +62,7 @@ public final class CandidateGenerator {
         leaps.ifPresent(l -> b.leaps(out, l));
 
         if (holdings.shares() >= 100) {
-            b.covered(out);
+            b.covered(out, holdings.sharesFreeForCalls() >= 100);
         }
         b.cashSecuredPut(out, holdings.cash());
         return out;
@@ -215,17 +215,17 @@ public final class CandidateGenerator {
                             Leg.option(deep.get(), BUY, 1), Leg.option(s, SELL, 1)));
         }
 
-        void covered(List<Candidate> out) {
+        void covered(List<Candidate> out, boolean canSellCall) {
             Leg shares = Leg.stock(BUY, 100, spot);
             Optional<OptionQuote> call = byDelta(exp, OptionRight.CALL, 0.30);
             Optional<OptionQuote> put = byDelta(exp, OptionRight.PUT, -0.30);
-            call.ifPresent(c -> out.add(new Candidate(StrategyType.COVERED_CALL, chain.underlying(),
+            call.filter(c -> canSellCall).ifPresent(c -> out.add(new Candidate(StrategyType.COVERED_CALL, chain.underlying(),
                     List.of(shares, Leg.option(c, SELL, 1)), "Covered call " + label(c), true)));
             put.ifPresent(p -> out.add(new Candidate(StrategyType.PROTECTIVE_PUT, chain.underlying(),
                     List.of(shares, Leg.option(p, BUY, 1)), "Protective put " + label(p), true)));
             Optional<OptionQuote> collarPut = byDelta(exp, OptionRight.PUT, -0.25);
             Optional<OptionQuote> collarCall = byDelta(exp, OptionRight.CALL, 0.25);
-            if (collarPut.isPresent() && collarCall.isPresent()
+            if (canSellCall && collarPut.isPresent() && collarCall.isPresent()
                     && collarPut.get().strike().compareTo(collarCall.get().strike()) < 0) {
                 out.add(new Candidate(StrategyType.COLLAR, chain.underlying(),
                         List.of(shares, Leg.option(collarPut.get(), BUY, 1), Leg.option(collarCall.get(), SELL, 1)),

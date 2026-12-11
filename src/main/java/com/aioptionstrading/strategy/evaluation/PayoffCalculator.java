@@ -129,7 +129,28 @@ public final class PayoffCalculator {
         return new PayoffProfile(evaluationDate, netDebit(legs), maxProfit, maxLoss, breakEvens, false);
     }
 
-    private PayoffProfile analyzeModeled(List<Leg> legs, LocalDate evaluationDate, long slope) {
+    /**
+     * P&amp;L slope as price rises without limit when later legs are valued with Black-Scholes: a
+     * call that has not expired gains only {@code exp(-q * remaining)} per dollar, so with a
+     * dividend yield an equal-size calendar or diagonal loses without limit on the upside.
+     */
+    double modeledUpsideSlope(List<Leg> legs, LocalDate evaluationDate) {
+        double slope = 0;
+        for (Leg leg : legs) {
+            if (leg.isStock()) {
+                slope += leg.signedUnits();
+            } else if (leg.option().right() == OptionRight.CALL) {
+                double remaining = Math.max(0, ChronoUnit.DAYS.between(evaluationDate, leg.option().expiration()))
+                        / 365.0;
+                slope += leg.signedUnits() * Math.exp(-pricing.dividendYield() * remaining);
+            }
+        }
+        return slope;
+    }
+
+    private PayoffProfile analyzeModeled(List<Leg> legs, LocalDate evaluationDate, long integerSlope) {
+        double modeledSlope = modeledUpsideSlope(legs, evaluationDate);
+        int slope = Math.abs(modeledSlope) < 1e-9 ? 0 : (modeledSlope > 0 ? 1 : -1);
         double highestStrike = legs.stream().filter(l -> !l.isStock())
                 .mapToDouble(l -> l.option().strike().doubleValue()).max().orElse(1);
         double lo = 0.0001;

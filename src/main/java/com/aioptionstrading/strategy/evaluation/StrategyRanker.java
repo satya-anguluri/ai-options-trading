@@ -45,7 +45,7 @@ public final class StrategyRanker {
                         + " available");
             }
             if (portfolio.maxAbsNetDelta() != null) {
-                BigDecimal after = portfolio.netDelta().add(e.greeks().delta());
+                BigDecimal after = portfolio.netDelta().add(incrementalDelta(e));
                 boolean worse = after.abs().compareTo(portfolio.netDelta().abs()) > 0;
                 if (worse && after.abs().compareTo(portfolio.maxAbsNetDelta()) > 0) {
                     reasons.add("Net delta would be " + after.toPlainString() + ", limit "
@@ -70,7 +70,7 @@ public final class StrategyRanker {
         return new RankingResult(ranked, rejected, registry.version());
     }
 
-    /** New cash needed: capital required, less the value of shares the account already holds. */
+    /** New cash needed, entry costs included: capital required, less the value of shares the account already holds. */
     static BigDecimal cashRequired(StrategyEvaluation e) {
         BigDecimal capital = e.capitalRequired();
         if (capital == null) {
@@ -79,9 +79,21 @@ public final class StrategyRanker {
         if (e.candidate().usesHeldShares()) {
             BigDecimal shares = e.candidate().legs().stream().filter(Leg::isStock)
                     .map(Leg::openingCashOutlay).reduce(BigDecimal.ZERO, BigDecimal::add);
-            capital = e.payoff().netDebit().subtract(shares).max(BigDecimal.ZERO);
+            BigDecimal entryCost = e.modeledValue().roundTripCost().divide(BigDecimal.valueOf(2), 4,
+                    RoundingMode.HALF_EVEN);
+            capital = e.payoff().netDebit().subtract(shares).max(BigDecimal.ZERO).add(entryCost);
         }
         return capital.setScale(4, RoundingMode.HALF_EVEN);
+    }
+
+    /** Delta the trade adds: for a strategy on held shares, the shares are already in the portfolio's delta. */
+    public static BigDecimal incrementalDelta(StrategyEvaluation e) {
+        BigDecimal delta = e.greeks().delta();
+        if (e.candidate().usesHeldShares()) {
+            long shares = e.candidate().legs().stream().filter(Leg::isStock).mapToLong(Leg::signedUnits).sum();
+            delta = delta.subtract(BigDecimal.valueOf(shares));
+        }
+        return delta;
     }
 
     private static double score(StrategyEvaluation e, BigDecimal cash, double fit, PortfolioContext portfolio) {

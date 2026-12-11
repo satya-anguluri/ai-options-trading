@@ -23,6 +23,12 @@ import java.util.Objects;
  * to its strike value. Coverage is matched greedily, which can reject an unusual but valid
  * structure; it never accepts an uncovered one.
  *
+ * <p>Cash is tracked through the plan: each buy spends its price limit, and sale proceeds are not
+ * counted until filled. If a buy has no price limit, cash after it is unknown, so a plan that
+ * relies on cash to secure short puts is not marked safe. Contracts with a non-standard
+ * deliverable (adjusted after a corporate action) are rejected because their coverage cannot be
+ * verified here.
+ *
  * <p>A safe plan is not approval: the target must still be evaluated and ranked as a new risk
  * decision with current prices, as if opened from scratch.
  */
@@ -41,10 +47,25 @@ public final class TransformationValidator {
     }
 
     public Plan plan(List<Holding> current, List<Holding> target, BigDecimal cash) {
+        return plan(current, target, cash, Map.of());
+    }
+
+    /**
+     * @param buyPriceLimits highest price per share (for an option, per share of the deliverable,
+     *     as quoted) each buy may pay; buys without one leave cash unknown afterwards
+     */
+    public Plan plan(List<Holding> current, List<Holding> target, BigDecimal cash,
+            Map<OccSymbol, BigDecimal> buyPriceLimits) {
         Objects.requireNonNull(cash, "cash");
+        List<String> problems = new ArrayList<>();
+        for (Holding h : concat(current, target)) {
+            if (h.option() != null && h.deliverableShares() != Holding.STANDARD_DELIVERABLE) {
+                problems.add(name(h.option()) + " delivers " + h.deliverableShares()
+                        + " shares per contract; adjusted contracts cannot be verified");
+            }
+        }
         Map<OccSymbol, Long> now = toMap(current);
         Map<OccSymbol, Long> goal = toMap(target);
-        List<String> problems = new ArrayList<>();
         problems.addAll(coverageProblems(now, cash).stream().map(p -> "Current holdings: " + p).toList());
 
         List<Step> buys = new ArrayList<>();
@@ -74,10 +95,17 @@ public final class TransformationValidator {
         steps.addAll(openingSells);
 
         Map<OccSymbol, Long> state = new HashMap<>(now);
+        BigDecimal remainingCash = cash;
         for (int i = 0; i < steps.size(); i++) {
             Step step = steps.get(i);
             state.merge(step.option(), step.side() == LegSide.BUY ? step.quantity() : -step.quantity(), Long::sum);
-            for (String p : coverageProblems(state, cash)) {
+            if (step.side() == LegSide.BUY && remainingCash != null) {
+                BigDecimal limit = buyPriceLimits.get(step.option());
+                remainingCash = limit == null ? null : remainingCash.subtract(limit
+                        .multiply(BigDecimal.valueOf(step.quantity()))
+                        .multiply(BigDecimal.valueOf(step.option() == null ? 1 : MULTIPLIER)));
+            }
+            for (String p : coverageProblems(state, remainingCash)) {
                 problems.add("After step " + (i + 1) + " (" + step.purpose() + " " + step.quantity() + " "
                         + name(step.option()) + "): " + p);
             }
@@ -133,7 +161,10 @@ public final class TransformationValidator {
                 }
             }
         }
-        if (cashNeeded.compareTo(cash) > 0) {
+        if (cash == null && cashNeeded.signum() > 0) {
+            problems.add("short puts need " + cashNeeded.toPlainString()
+                    + " cash to secure, and cash after an unpriced buy is unknown");
+        } else if (cash != null && cashNeeded.compareTo(cash) > 0) {
             problems.add("short puts need " + cashNeeded.toPlainString() + " cash to secure, "
                     + cash.toPlainString() + " available");
         }
@@ -148,6 +179,12 @@ public final class TransformationValidator {
             }
         });
         return lots;
+    }
+
+    private static List<Holding> concat(List<Holding> a, List<Holding> b) {
+        List<Holding> all = new ArrayList<>(a);
+        all.addAll(b);
+        return all;
     }
 
     private static Map<OccSymbol, Long> toMap(List<Holding> holdings) {
