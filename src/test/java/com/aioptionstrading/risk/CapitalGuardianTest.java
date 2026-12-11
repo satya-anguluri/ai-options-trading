@@ -31,6 +31,13 @@ class CapitalGuardianTest {
                 new BigDecimal("300"), new BigDecimal("20"), new BigDecimal("5"), new BigDecimal("250"), true, true);
     }
 
+    /** The same spread, added to an existing position. */
+    static TradeProposal addTo(String positionId, int quantity) {
+        return new TradeProposal(DecisionType.ADD, "XYZ", "Tech", "megacap", quantity, new BigDecimal("300"),
+                new BigDecimal("300"), new BigDecimal("20"), new BigDecimal("5"), new BigDecimal("250"), true, true,
+                positionId);
+    }
+
     static Exposure exposure(String underlying, String maxLoss, String delta) {
         return new Exposure(underlying, "Tech", "megacap", new BigDecimal(maxLoss), new BigDecimal(delta),
                 BigDecimal.ZERO, new BigDecimal(maxLoss));
@@ -57,7 +64,7 @@ class CapitalGuardianTest {
     void underlyingExposureCountsExistingPositions() {
         // 5% of $100,000 is $5,000; $4,400 already at risk in XYZ leaves room for 2 units.
         RiskState state = state(List.of(exposure("XYZ", "4400", "0")), "100000", "100000", "0", "100000", "0");
-        RiskVerdict v = guardian.check(spread(DecisionType.ADD, 5), state, KillSwitchState.ACTIVE, NOW);
+        RiskVerdict v = guardian.check(addTo("P1", 5), state, KillSwitchState.ACTIVE, NOW);
         assertThat(v.approvedQuantity()).isEqualTo(2);
         assertThat(v.reasons()).anyMatch(r -> r.contains("worst-case loss in XYZ"));
     }
@@ -159,7 +166,46 @@ class CapitalGuardianTest {
         RiskState full = state(ten, "100000", "100000", "0", "100000", "0");
         assertThat(guardian.check(spread(DecisionType.ENTER, 1), full, KillSwitchState.ACTIVE, NOW).approved())
                 .isFalse();
-        assertThat(guardian.check(spread(DecisionType.ADD, 1), full, KillSwitchState.ACTIVE, NOW).approved()).isTrue();
+        assertThat(guardian.check(addTo("S0", 1), full, KillSwitchState.ACTIVE, NOW).approved()).isTrue();
+    }
+
+    @Test
+    void additionCountsTheTargetPositionsExistingRisk() {
+        // 2% of $100,000 is $2,000 per position. $1,500 already at risk leaves room for one $300 unit.
+        Exposure held = new Exposure("XYZ", "Tech", "megacap", new BigDecimal("1500"), BigDecimal.ZERO,
+                BigDecimal.ZERO, new BigDecimal("1500"), "P1");
+        RiskState state = state(List.of(held), "100000", "100000", "0", "100000", "0");
+        RiskVerdict v = guardian.check(addTo("P1", 6), state, KillSwitchState.ACTIVE, NOW);
+        assertThat(v.approvedQuantity()).isEqualTo(1);
+        assertThat(v.reasons()).anyMatch(r -> r.contains("worst-case loss per position"));
+        // Adding to a different position does not count P1's risk against the per-position limit.
+        assertThat(guardian.check(addTo("P2", 6), state, KillSwitchState.ACTIVE, NOW).approvedQuantity())
+                .isEqualTo(6);
+    }
+
+    @Test
+    void additionMustNameItsPosition() {
+        RiskVerdict v = guardian.check(spread(DecisionType.ADD, 1), flat(), KillSwitchState.ACTIVE, NOW);
+        assertThat(v.approved()).isFalse();
+        assertThat(v.reasons()).contains("An addition must name the position it adds to");
+    }
+
+    @Test
+    void exitsAreAllowedWithNoEquityLeft() {
+        RiskState broke = state(List.of(exposure("XYZ", "300", "20")), "0", "100000", "-2000", "0", "0");
+        assertThat(guardian.check(spread(DecisionType.EXIT, 1), broke, KillSwitchState.HALTED, NOW).approved())
+                .isTrue();
+        RiskVerdict entry = guardian.check(spread(DecisionType.ENTER, 1), broke, KillSwitchState.ACTIVE, NOW);
+        assertThat(entry.approved()).isFalse();
+        assertThat(entry.reasons()).contains("Equity is not positive");
+    }
+
+    @Test
+    void recoveryHalvesTheSizeTheLimitsAllow() {
+        // Normally 12 units are cut to 6 by the per-position limit; recovery then halves that to 3.
+        RiskVerdict v = guardian.check(spread(DecisionType.ENTER, 12), flat(), KillSwitchState.RECOVERY, NOW);
+        assertThat(v.approvedQuantity()).isEqualTo(3);
+        assertThat(v.reasons()).anyMatch(r -> r.contains("recovery"));
     }
 
     @Test

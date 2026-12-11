@@ -108,6 +108,84 @@ class StressAndAllocationTest {
     }
 
     @Test
+    void heldSharesCoverOnlyAsManyContractsAsTheyCanAcrossAllocations() {
+        StrategyRegistry registry = StrategyRegistry.defaults();
+        StrategyEvaluator evaluator = new StrategyEvaluator(registry, TestChains.PRICING, LiquidityPolicy.defaults(),
+                CostModel.defaults());
+        List<StrategyEvaluation> covered = new CandidateGenerator(GenerationPolicy.defaults(), TestChains.PRICING)
+                .generate(chain, new Holdings(100, new BigDecimal("100000"))).stream()
+                .filter(c -> c.type() == StrategyType.COVERED_CALL && c.usesHeldShares())
+                .map(c -> evaluator.evaluate(c, chain.underlyingPrice(), new Outlook(0.35, 0.25, "test")))
+                .toList();
+        assertThat(covered).isNotEmpty();
+        // The same covered call ranked twice stands for two strategies competing for one lot.
+        RankingResult.Ranked ranked = new RankingResult.Ranked(covered.get(0), BigDecimal.ZERO, 1.0, 1.0);
+        RankingResult ranking = new RankingResult(List.of(ranked, ranked), List.of(),
+                StrategyRegistry.CURRENT_VERSION);
+
+        // Large enough that the limits alone would allow several units of a covered call.
+        RiskState big = CapitalGuardianTest.state(List.of(), "1000000", "1000000", "0", "1000000", "0");
+        CapitalAllocator allocator = new CapitalAllocator(new CapitalGuardian(RiskPolicy.defaults()), 10);
+        CapitalAllocator.Plan plan = allocator.allocate(ranking,
+                e -> new CapitalAllocator.StrategyContext(stress.test(e.candidate().legs(), chain.underlyingPrice()),
+                        "Tech", "megacap"),
+                big, KillSwitchState.ACTIVE, NOW, Map.of(chain.underlying(), 100L));
+
+        // One lot of 100 shares covers exactly one call, however many covered calls rank.
+        assertThat(plan.allocations()).hasSize(1);
+        assertThat(plan.allocations().get(0).quantity()).isEqualTo(1);
+        assertThat(plan.skipped()).hasSize(1).allMatch(s -> s.verdict().reasons().get(0).startsWith("No free shares"));
+
+        CapitalAllocator.Plan none = allocator.allocate(ranking,
+                e -> new CapitalAllocator.StrategyContext(stress.test(e.candidate().legs(), chain.underlyingPrice()),
+                        "Tech", "megacap"),
+                big, KillSwitchState.ACTIVE, NOW);
+        assertThat(none.noTrade()).isTrue();
+    }
+
+    @Test
+    void unknownStateRejectsEverythingWithoutCrashing() {
+        StrategyEvaluator evaluator = new StrategyEvaluator(StrategyRegistry.defaults(), TestChains.PRICING,
+                LiquidityPolicy.defaults(), CostModel.defaults());
+        List<StrategyEvaluation> evaluations = new CandidateGenerator(GenerationPolicy.defaults(), TestChains.PRICING)
+                .generate(chain, Holdings.cashOnly(new BigDecimal("100000"))).stream().limit(3)
+                .map(c -> evaluator.evaluate(c, chain.underlyingPrice(), new Outlook(0.35, 0.25, "test")))
+                .toList();
+        RankingResult ranking = new RankingResult(evaluations.stream()
+                .map(e -> new RankingResult.Ranked(e, BigDecimal.ZERO, 1.0, 1.0))
+                .toList(), List.of(), StrategyRegistry.CURRENT_VERSION);
+        CapitalAllocator.Plan plan = new CapitalAllocator(new CapitalGuardian(RiskPolicy.defaults()), 5)
+                .allocate(ranking, e -> new CapitalAllocator.StrategyContext(
+                        stress.test(e.candidate().legs(), chain.underlyingPrice()), null, null),
+                        null, KillSwitchState.ACTIVE, NOW);
+        assertThat(plan.noTrade()).isTrue();
+        assertThat(plan.skipped()).hasSize(3)
+                .allMatch(s -> s.verdict().reasons().contains("Risk state is unknown"));
+        assertThat(plan.cashUnused()).isNull();
+    }
+
+    @Test
+    void proposalLossesIncludeTradingCosts() {
+        StrategyEvaluator evaluator = new StrategyEvaluator(StrategyRegistry.defaults(), TestChains.PRICING,
+                LiquidityPolicy.defaults(), CostModel.defaults());
+        List<Leg> spread = List.of(TestChains.sell(get(chain, 45, OptionRight.PUT, 95)),
+                TestChains.buy(get(chain, 45, OptionRight.PUT, 90)));
+        StrategyEvaluation e = new CandidateGenerator(GenerationPolicy.defaults(), TestChains.PRICING)
+                .generate(chain, Holdings.cashOnly(new BigDecimal("100000"))).stream()
+                .filter(c -> c.legs().equals(spread)).findFirst()
+                .map(c -> evaluator.evaluate(c, chain.underlyingPrice(), new Outlook(0.35, 0.25, "test")))
+                .orElseGet(() -> evaluator.evaluate(new com.aioptionstrading.strategy.evaluation.Candidate(
+                        StrategyType.BULL_PUT_SPREAD, chain.underlying(), spread, "test"),
+                        chain.underlyingPrice(), new Outlook(0.35, 0.25, "test")));
+        StressTester.StressResult s = stress.test(spread, chain.underlyingPrice());
+        TradeProposal p = Proposals.open(DecisionType.ENTER, e, 1, BigDecimal.ZERO, s, null, null);
+        BigDecimal costs = e.modeledValue().roundTripCost();
+        assertThat(costs).isPositive();
+        assertThat(p.maxLossPerUnit()).isEqualByComparingTo(e.payoff().maxLoss().add(costs));
+        assertThat(p.stressLossPerUnit()).isEqualByComparingTo(s.worstLoss().add(costs));
+    }
+
+    @Test
     void haltedAccountAllocatesNothing() {
         RankingResult empty = new RankingResult(List.of(), List.of(), StrategyRegistry.CURRENT_VERSION);
         CapitalAllocator.Plan plan = new CapitalAllocator(new CapitalGuardian(RiskPolicy.defaults()), 5)

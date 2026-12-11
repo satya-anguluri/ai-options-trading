@@ -10,6 +10,9 @@ import org.springframework.transaction.annotation.Transactional;
  * Halts and recovers trading per account. Halting is always allowed from any running state.
  * Recovery is deliberate and two-step: HALTED to RECOVERY (reduced size) and only then, by a
  * separate call, back to ACTIVE. An account with no events is ACTIVE.
+ *
+ * <p>Every change locks the account row before it reads the current state and keeps the lock
+ * until its event is written, so a resume can never overwrite a halt that committed in between.
  */
 @Service
 public class KillSwitchService {
@@ -27,8 +30,7 @@ public class KillSwitchService {
     @Transactional(readOnly = true)
     public KillSwitchState current(long accountId) {
         accounts.require(accountId);
-        return events.findFirstByAccountIdOrderByIdDesc(accountId).map(KillSwitchEvent::getState)
-                .orElse(KillSwitchState.ACTIVE);
+        return latest(accountId);
     }
 
     @Transactional(readOnly = true)
@@ -39,7 +41,8 @@ public class KillSwitchService {
 
     @Transactional
     public KillSwitchEvent halt(long accountId, String reason, String by) {
-        KillSwitchState now = current(accountId);
+        accounts.lock(accountId);
+        KillSwitchState now = latest(accountId);
         if (now == KillSwitchState.HALTED) {
             return events.findFirstByAccountIdOrderByIdDesc(accountId).orElseThrow();
         }
@@ -48,12 +51,19 @@ public class KillSwitchService {
 
     @Transactional
     public KillSwitchEvent beginRecovery(long accountId, String reason, String by) {
-        return change(accountId, current(accountId), KillSwitchState.RECOVERY, reason, by);
+        accounts.lock(accountId);
+        return change(accountId, latest(accountId), KillSwitchState.RECOVERY, reason, by);
     }
 
     @Transactional
     public KillSwitchEvent resume(long accountId, String reason, String by) {
-        return change(accountId, current(accountId), KillSwitchState.ACTIVE, reason, by);
+        accounts.lock(accountId);
+        return change(accountId, latest(accountId), KillSwitchState.ACTIVE, reason, by);
+    }
+
+    private KillSwitchState latest(long accountId) {
+        return events.findFirstByAccountIdOrderByIdDesc(accountId).map(KillSwitchEvent::getState)
+                .orElse(KillSwitchState.ACTIVE);
     }
 
     private KillSwitchEvent change(long accountId, KillSwitchState from, KillSwitchState to, String reason, String by) {

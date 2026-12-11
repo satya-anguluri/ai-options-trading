@@ -10,7 +10,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.aioptionstrading.account.Account;
 import com.aioptionstrading.account.AccountOwnerType;
 import com.aioptionstrading.account.AccountService;
+import com.aioptionstrading.common.NotFoundException;
+import com.aioptionstrading.decision.Decision;
+import com.aioptionstrading.decision.DecisionRepository;
 import com.aioptionstrading.decision.DecisionType;
+import com.aioptionstrading.decision.EvidenceType;
+import java.time.Instant;
 import java.util.Currency;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -36,6 +41,9 @@ class RiskApiIntegrationTest {
 
     @Autowired
     RiskCheckService riskChecks;
+
+    @Autowired
+    DecisionRepository decisions;
 
     private long newAccount() {
         Account a = accounts.open("Risk test", AccountOwnerType.INDIVIDUAL, null, Currency.getInstance("USD"));
@@ -80,6 +88,20 @@ class RiskApiIntegrationTest {
                 .andExpect(jsonPath("$[0].policyVersion").value(RiskPolicy.DEFAULT_VERSION))
                 .andExpect(jsonPath("$[1].killSwitch").value("HALTED"))
                 .andExpect(jsonPath("$[1].status").value("REJECTED"));
+    }
+
+    @Test
+    void checkCannotBeLinkedToAnotherAccountsDecision() {
+        long mine = newAccount();
+        long theirs = newAccount();
+        Instant now = Instant.now();
+        Decision decision = decisions.save(new Decision(theirs, DecisionType.ENTER, "Their decision", "policy-1",
+                EvidenceType.PAPER, now, now));
+        assertThatThrownBy(() -> riskChecks.check(mine, decision.getId(),
+                CapitalGuardianTest.spread(DecisionType.ENTER, 1), CapitalGuardianTest.flat()))
+                .isInstanceOf(NotFoundException.class);
+        assertThat(riskChecks.check(theirs, decision.getId(), CapitalGuardianTest.spread(DecisionType.ENTER, 1),
+                CapitalGuardianTest.flat()).approved()).isFalse(); // stale fixture time, but recorded
     }
 
     @Test

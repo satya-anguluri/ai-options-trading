@@ -14,6 +14,8 @@ import java.util.Objects;
  * @param stressLossPerUnit loss of one unit in the worst stress scenario
  * @param liquidityAcceptable false when the strategy failed liquidity checks
  * @param executionEligible whether the strategy registry allows executing this strategy
+ * @param positionId the open position an {@link DecisionType#ADD} adds to, matched against
+ *     {@link Exposure#positionId()}; {@code null} for other actions
  */
 public record TradeProposal(
         DecisionType action,
@@ -27,7 +29,8 @@ public record TradeProposal(
         BigDecimal vegaPerUnit,
         BigDecimal stressLossPerUnit,
         boolean liquidityAcceptable,
-        boolean executionEligible) {
+        boolean executionEligible,
+        String positionId) {
 
     public TradeProposal {
         Objects.requireNonNull(action, "action");
@@ -42,6 +45,15 @@ public record TradeProposal(
         if (action == DecisionType.HOLD || action == DecisionType.NO_TRADE) {
             throw new IllegalArgumentException(action + " is not a trade");
         }
+    }
+
+    /** A proposal that does not name a position. */
+    public TradeProposal(DecisionType action, String underlying, String sector, String correlationGroup,
+            int quantity, BigDecimal maxLossPerUnit, BigDecimal cashPerUnit, BigDecimal deltaPerUnit,
+            BigDecimal vegaPerUnit, BigDecimal stressLossPerUnit, boolean liquidityAcceptable,
+            boolean executionEligible) {
+        this(action, underlying, sector, correlationGroup, quantity, maxLossPerUnit, cashPerUnit, deltaPerUnit,
+                vegaPerUnit, stressLossPerUnit, liquidityAcceptable, executionEligible, null);
     }
 
     /** Exits and reductions take risk off; everything else adds or replaces it. */

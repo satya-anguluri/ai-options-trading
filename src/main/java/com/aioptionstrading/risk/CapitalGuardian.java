@@ -1,5 +1,6 @@
 package com.aioptionstrading.risk;
 
+import com.aioptionstrading.decision.DecisionType;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Duration;
@@ -13,11 +14,14 @@ import java.util.Objects;
  * give the same verdict. It never raises a limit: the approved quantity is the smallest that every
  * check allows.
  *
- * <p>Order of checks: unknown or stale state rejects everything, because nothing can be judged
- * safely. Then exits and reductions are approved, even while halted, because they only take risk
- * off. Everything else must pass the kill switch, registry eligibility, bounded loss, liquidity,
- * drawdown, daily loss and position count, and is then sized to fit per-position, underlying,
- * sector, correlation-group, cash reserve, Greek and stress limits.
+ * <p>Order of checks: unknown, unreconciled or stale state rejects everything, because nothing
+ * can be judged safely. Then exits and reductions are approved, even while halted or with no
+ * equity left, because they only take risk off. Everything else needs positive equity and must
+ * pass the kill switch, registry eligibility, bounded loss, liquidity, drawdown, daily loss and
+ * position count, and is then sized to fit per-position, underlying, sector, correlation-group,
+ * cash reserve, Greek and stress limits. An {@code ADD} must name the position it adds to, and
+ * the per-position limit counts that position's existing risk. Recovery after a halt then cuts
+ * the size those limits allow.
  */
 public final class CapitalGuardian {
 
@@ -43,15 +47,15 @@ public final class CapitalGuardian {
         if (age.isNegative() || age.compareTo(policy.maxStateAge()) > 0) {
             reasons.add("Risk state from " + state.asOf() + " is older than " + policy.maxStateAge());
         }
-        if (state.equity().signum() <= 0) {
-            reasons.add("Equity is not positive");
-        }
         if (!reasons.isEmpty()) {
             return reject(p, killSwitch, now, reasons);
         }
         if (p.reducesRisk()) {
             return new RiskVerdict(RiskVerdict.Status.APPROVED, p.quantity(), p.quantity(),
                     List.of("Takes risk off"), policy.version(), killSwitch, now);
+        }
+        if (state.equity().signum() <= 0) {
+            return reject(p, killSwitch, now, List.of("Equity is not positive"));
         }
 
         BigDecimal equity = state.equity();
@@ -77,9 +81,11 @@ public final class CapitalGuardian {
         if (dailyLoss.compareTo(policy.maxDailyLoss()) >= 0) {
             reasons.add("Today's loss " + pct(dailyLoss) + " has reached the " + pct(policy.maxDailyLoss()) + " limit");
         }
-        if (p.action() == com.aioptionstrading.decision.DecisionType.ENTER
-                && state.openPositions() >= policy.maxOpenPositions()) {
+        if (p.action() == DecisionType.ENTER && state.openPositions() >= policy.maxOpenPositions()) {
             reasons.add("Already at " + policy.maxOpenPositions() + " open positions");
+        }
+        if (p.action() == DecisionType.ADD && p.positionId() == null) {
+            reasons.add("An addition must name the position it adds to");
         }
         if (!reasons.isEmpty()) {
             return reject(p, killSwitch, now, reasons);
@@ -88,7 +94,10 @@ public final class CapitalGuardian {
         long cap = p.quantity();
         List<String> limits = new ArrayList<>();
         BigDecimal unitLoss = p.maxLossPerUnit();
-        cap = limit(cap, budget(policy.maxLossPerPosition(), equity, BigDecimal.ZERO), unitLoss,
+        BigDecimal positionRisk = p.action() == DecisionType.ADD
+                ? state.maxLossWhere(e -> p.positionId().equals(e.positionId()))
+                : BigDecimal.ZERO;
+        cap = limit(cap, budget(policy.maxLossPerPosition(), equity, positionRisk), unitLoss,
                 "worst-case loss per position", limits);
         cap = limit(cap, budget(policy.maxLossPerUnderlying(), equity,
                 state.maxLossWhere(e -> e.underlying().equals(p.underlying()))), unitLoss,
@@ -111,7 +120,7 @@ public final class CapitalGuardian {
         cap = greekLimit(cap, state.netDelta(), p.deltaPerUnit(), policy.maxAbsNetDelta(), "net delta", limits);
         cap = greekLimit(cap, state.netVega(), p.vegaPerUnit(), policy.maxAbsNetVega(), "net vega", limits);
         if (killSwitch == KillSwitchState.RECOVERY) {
-            long recoveryCap = BigDecimal.valueOf(p.quantity()).multiply(policy.recoverySizeFraction())
+            long recoveryCap = BigDecimal.valueOf(cap).multiply(policy.recoverySizeFraction())
                     .setScale(0, RoundingMode.FLOOR).longValue();
             if (recoveryCap < cap) {
                 cap = recoveryCap;

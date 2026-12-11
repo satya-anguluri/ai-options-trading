@@ -5,6 +5,7 @@ import com.aioptionstrading.config.TradingEnvironmentGuard;
 import java.time.Clock;
 import java.util.Currency;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
@@ -35,6 +36,18 @@ public class AccountService {
     @Transactional(readOnly = true)
     public Account require(long accountId) {
         Account account = accounts.findById(accountId)
+                .orElseThrow(() -> new NotFoundException("Account " + accountId + " not found"));
+        guard.requireRuntimeMode(account.getTradingMode());
+        return account;
+    }
+
+    /**
+     * Like {@link #require}, and also locks the account row until the caller's transaction ends,
+     * so changes that read and then write per-account state happen one at a time.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Account lock(long accountId) {
+        Account account = accounts.findForUpdate(accountId)
                 .orElseThrow(() -> new NotFoundException("Account " + accountId + " not found"));
         guard.requireRuntimeMode(account.getTradingMode());
         return account;
