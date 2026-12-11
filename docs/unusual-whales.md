@@ -95,8 +95,30 @@ assume any plan):
 - **Stream normalization.** Streamed messages arrive as raw JSON with provenance; only flow alerts
   have a mapper so far.
 - **AWS.** The token is not yet wired into the ECS task's secrets.
-- **Trial evaluation.** Comparing decisions with and without this data needs the strategy pipeline
-  to run on recorded market data; that follows once a subscription is active.
+- **Measured benefit.** The trial below shows how Unusual Whales changes each pick. Measuring
+  whether that made money needs the outcomes that paper trading (INT-012) will record.
+
+## Using it in strategy evaluation
+
+`UnusualWhalesStrategyInputs.load(ticker, maxChainPages, flowLookback)` reads a ticker's price,
+option chain, IV term structure and recent flow alerts, about four requests plus one per extra
+page of 500 contracts. It returns:
+
+- **A chain snapshot** for `CandidateGenerator` (`UnusualWhalesChainMapper`). Contracts without a
+  usable two-sided quote, and adjusted roots whose deliverable may not be 100 shares, are left out
+  and counted. A price with no provider time is dated by when it arrived, and says so.
+- **Signals** (`WhalesSignals`): a `MarketRegime` and an `Outlook`, each with the evidence behind
+  it. Volatility is high or low from the IV percentile at 30 days. Direction comes from flow:
+  calls bought at the ask and puts sold at the bid count as bullish, the reverse as bearish. Too
+  few alerts or too little premium leaves direction unclear instead of guessing. The outlook uses
+  30-day IV with zero drift, because flow shows positioning, not a forecast. The thresholds are in
+  `WhalesSignalPolicy` and are starting points for the trial to tune.
+
+`SignalTrial` ranks the same candidates twice: a baseline with no direction, normal volatility
+and the chain's own at-the-money IV, and an arm with the signals. The `Comparison` records both
+picks, whether the choice changed, the strategy types each arm allowed that the other rejected,
+and the evidence. Store it with each decision so realized results can later be compared. Nothing
+here places or changes an order.
 
 ## Licensing and retention
 

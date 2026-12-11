@@ -36,6 +36,7 @@ class UnusualWhalesWiringTest {
         runner.run(context -> {
             assertThat(context).hasNotFailed();
             assertThat(context).doesNotHaveBean(UnusualWhalesClient.class);
+            assertThat(context).doesNotHaveBean(UnusualWhalesStrategyInputs.class);
             assertThat(context).doesNotHaveBean(UnusualWhalesStream.class);
             assertThat(context.getBean(UnusualWhalesHealthIndicator.class).health().getStatus())
                     .isEqualTo(Status.UNKNOWN);
@@ -57,6 +58,7 @@ class UnusualWhalesWiringTest {
                 "integrations.unusual-whales.monthly-request-budget=24000").run(context -> {
                     assertThat(context).hasNotFailed();
                     assertThat(context).hasSingleBean(UnusualWhalesMarketData.class);
+                    assertThat(context).hasSingleBean(UnusualWhalesStrategyInputs.class);
                     assertThat(context).doesNotHaveBean(UnusualWhalesStream.class);
                     assertThat(context.getBean(UnusualWhalesClient.class).budget().remainingThisMonth())
                             .isEqualTo(24000);
