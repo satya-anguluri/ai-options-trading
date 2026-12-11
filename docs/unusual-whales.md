@@ -47,6 +47,9 @@ is left out of logs, error messages, health details and `toString()`, and the te
 | News | `/api/news/headlines` | `NewsHeadline` | `created_at` |
 | Earnings | `/api/earnings/{ticker}` | `EarningsReport` | none given |
 | Economic events, FOMC, Fed speakers | `/api/market/economic-calendar` | `EconomicEvent` | none given |
+| Gamma, delta, charm and vanna exposure by strike | `/api/stock/{ticker}/spot-exposures/strike` (paged, 500 a page, read until an empty page) | `StrikeExposure`, `GreekExposure` | each strike's `time` |
+| Charm and vanna per contract | `/api/stock/{ticker}/greeks` (one expiry), joined onto the chain by option symbol, or by strike and side when a row has no symbol | `OptionContractSnapshot.charm()`, `vanna()` | the Greeks row's market date, in `charmVannaProvenance` |
+| Income, balance sheet, cash flow and reported EPS | `/api/stock/{ticker}/financials` | `CompanyFinancials` | none given |
 
 A value with no provider timestamp counts as stale (`DataProvenance.isStaleAt`), because its
 freshness cannot be shown.
@@ -68,6 +71,12 @@ UW_LIVE_SMOKE_TEST=true UW_API_TOKEN=... mvn -B verify -Dit.test=UnusualWhalesLi
 It reads SPY's price, then calls each endpoint once and prints whether your plan includes it. It
 uses about a dozen requests and never runs in CI.
 
+Exposure by strike: each strike carries the price and time of its own last recalculation, so
+strikes in one profile can differ by hours. `GreekExposure` gives exposure by open interest, by
+volume and directionally (ask plus bid). A total is null when a side is missing, and the profile's
+totals leave such strikes out rather than count them as zero. A profile with `complete` false
+stopped at the page cap and its totals are short.
+
 **Plan entitlements, from the provider's documentation** (check the pricing page; the code does not
 assume any plan):
 
@@ -80,11 +89,9 @@ assume any plan):
 - **MCP.** The provider's MCP server is for AI assistants to query the same data. The platform uses
   REST directly, so there is no MCP adapter in the service. An assistant can be pointed at the MCP
   server separately, with its own token.
-- **Exposures and fundamentals.** `/api/stock/{ticker}/spot-exposures/strike` and
-  `/api/stock/{ticker}/financials` are probed for entitlement but not yet normalized. Their field
-  lists should come from live responses.
-- **Charm and vanna.** These come from `/api/stock/{ticker}/greeks` and are not yet joined onto
-  option snapshots.
+- **Exposure and fundamentals fields.** Gamma exposure, financials and charm/vanna follow the
+  documentation's examples. Check them against live responses with the smoke test; the gamma
+  exposure endpoint needs API Basic or above.
 - **Stream normalization.** Streamed messages arrive as raw JSON with provenance; only flow alerts
   have a mapper so far.
 - **AWS.** The token is not yet wired into the ECS task's secrets.

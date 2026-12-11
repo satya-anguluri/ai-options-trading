@@ -1,0 +1,5 @@
+{"data":[
+{"strike":"190","price":"185.40","time":"2024-01-18T20:59:41.481Z","call_gamma_oi":"5124108.17","put_gamma_oi":null,"call_gamma_vol":"120000.50","put_gamma_vol":"-30000.25","call_gamma_ask":"-2000","call_gamma_bid":"3000","put_gamma_ask":"500","put_gamma_bid":"-400","call_delta_oi":"227549667.4651","put_delta_oi":"-191893077.7193","call_charm_oi":"7082715.12","put_charm_oi":"2282895.09","call_vanna_oi":"65476967.41","put_vanna_oi":"12921519.30"},
+{"strike":"185","price":"185.12","time":"2024-01-18T20:58:02.000Z","call_gamma_oi":"8000000.50","put_gamma_oi":"-3000000.25","call_gamma_vol":"400000","put_gamma_vol":"-100000","call_gamma_ask":"-1000.5","call_gamma_bid":"2500.5","put_gamma_ask":"700","put_gamma_bid":"-200","call_delta_oi":"300000000","put_delta_oi":"-250000000","call_charm_oi":"9000000","put_charm_oi":"-1000000","call_vanna_oi":"70000000","put_vanna_oi":"-5000000"},
+{"price":"185.12","time":"2024-01-18T20:58:02.000Z","call_gamma_oi":"1"}
+]}
