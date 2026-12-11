@@ -1,0 +1,6 @@
+# Deployed on ECS Fargate. DB_URL, DB_USERNAME and DB_PASSWORD are injected by the task
+# definition from Secrets Manager; nothing secret is stored in this file.
+logging:
+  structured:
+    format:
+      console: ecs        # one JSON object per line for CloudWatch Logs Insights

@@ -1,0 +1,145 @@
+resource "aws_cloudwatch_log_group" "app" {
+  name              = "/ecs/${local.name}"
+  retention_in_days = var.log_retention_days
+}
+
+resource "aws_ecs_cluster" "this" {
+  name = local.name
+
+  setting {
+    name  = "containerInsights"
+    value = "enabled"
+  }
+}
+
+data "aws_iam_policy_document" "ecs_tasks_assume" {
+  statement {
+    actions = ["sts:AssumeRole"]
+
+    principals {
+      type        = "Service"
+      identifiers = ["ecs-tasks.amazonaws.com"]
+    }
+  }
+}
+
+# Execution role: lets ECS pull the image, write logs and read exactly the secrets below.
+resource "aws_iam_role" "execution" {
+  name               = "${local.name}-execution"
+  assume_role_policy = data.aws_iam_policy_document.ecs_tasks_assume.json
+}
+
+resource "aws_iam_role_policy_attachment" "execution_managed" {
+  role       = aws_iam_role.execution.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
+}
+
+data "aws_iam_policy_document" "execution_secrets" {
+  statement {
+    actions = ["secretsmanager:GetSecretValue"]
+    resources = compact([
+      aws_db_instance.this.master_user_secret[0].secret_arn,
+      var.paper_broker_secret_arn,
+    ])
+  }
+}
+
+resource "aws_iam_role_policy" "execution_secrets" {
+  name   = "read-app-secrets"
+  role   = aws_iam_role.execution.id
+  policy = data.aws_iam_policy_document.execution_secrets.json
+}
+
+# Task role: the application's own AWS permissions. Empty until a story needs one (least privilege).
+resource "aws_iam_role" "task" {
+  name               = "${local.name}-task"
+  assume_role_policy = data.aws_iam_policy_document.ecs_tasks_assume.json
+}
+
+locals {
+  db_secret_arn = aws_db_instance.this.master_user_secret[0].secret_arn
+
+  base_secrets = [
+    { name = "DB_USERNAME", valueFrom = "${local.db_secret_arn}:username::" },
+    { name = "DB_PASSWORD", valueFrom = "${local.db_secret_arn}:password::" },
+  ]
+
+  broker_secrets = local.inject_broker ? [
+    { name = "TRADING_PAPER_BROKER_KEY_ID", valueFrom = "${var.paper_broker_secret_arn}:key_id::" },
+    { name = "TRADING_PAPER_BROKER_SECRET", valueFrom = "${var.paper_broker_secret_arn}:secret::" },
+  ] : []
+}
+
+resource "aws_ecs_task_definition" "app" {
+  family                   = local.name
+  requires_compatibilities = ["FARGATE"]
+  network_mode             = "awsvpc"
+  cpu                      = var.task_cpu
+  memory                   = var.task_memory
+  execution_role_arn       = aws_iam_role.execution.arn
+  task_role_arn            = aws_iam_role.task.arn
+
+  runtime_platform {
+    operating_system_family = "LINUX"
+    cpu_architecture        = "X86_64"
+  }
+
+  container_definitions = jsonencode([{
+    name      = "app"
+    image     = var.container_image
+    essential = true
+    user      = "10001"
+
+    portMappings = [{
+      containerPort = local.app_port
+      protocol      = "tcp"
+    }]
+
+    environment = [
+      { name = "SPRING_PROFILES_ACTIVE", value = "aws" },
+      { name = "TRADING_MODE", value = var.trading_mode },
+      { name = "TRADING_LIVE_ENABLED", value = "false" },
+      { name = "DB_URL", value = "jdbc:mysql://${aws_db_instance.this.address}:${local.db_port}/${local.db_name}?sslMode=REQUIRED" },
+    ]
+
+    secrets = concat(local.base_secrets, local.broker_secrets)
+
+    logConfiguration = {
+      logDriver = "awslogs"
+      options = {
+        awslogs-group         = aws_cloudwatch_log_group.app.name
+        awslogs-region        = var.aws_region
+        awslogs-stream-prefix = "app"
+      }
+    }
+  }])
+}
+
+resource "aws_ecs_service" "app" {
+  name                              = local.name
+  cluster                           = aws_ecs_cluster.this.id
+  task_definition                   = aws_ecs_task_definition.app.arn
+  desired_count                     = var.desired_count
+  launch_type                       = "FARGATE"
+  health_check_grace_period_seconds = 120
+
+  # Roll back automatically when a new task definition never becomes healthy.
+  deployment_circuit_breaker {
+    enable   = true
+    rollback = true
+  }
+
+  network_configuration {
+    subnets          = aws_subnet.private[*].id
+    security_groups  = [aws_security_group.app.id]
+    assign_public_ip = false
+  }
+
+  load_balancer {
+    target_group_arn = aws_lb_target_group.app.arn
+    container_name   = "app"
+    container_port   = local.app_port
+  }
+
+  depends_on = [aws_lb_listener.https]
+}

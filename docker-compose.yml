@@ -1,0 +1,22 @@
+# Local MySQL for development: `docker compose up -d`, then run the app with the `local` profile.
+# The password below is a throwaway for your machine only; it matches application-local.yml.
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: options_trading
+      MYSQL_USER: options_app
+      MYSQL_PASSWORD: local-dev-only
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+    ports:
+      - "127.0.0.1:3306:3306"
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  mysql-data:

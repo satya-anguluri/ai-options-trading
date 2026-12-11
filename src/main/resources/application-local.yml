@@ -1,0 +1,12 @@
+# Local development against the MySQL started by `docker compose up -d`.
+# These are throwaway local-only credentials that match docker-compose.yml.
+spring:
+  datasource:
+    url: jdbc:mysql://localhost:3306/options_trading
+    username: options_app
+    password: local-dev-only
+
+management:
+  endpoint:
+    health:
+      show-details: always
