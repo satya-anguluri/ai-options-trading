@@ -140,6 +140,21 @@ class ApplicationIntegrationTest {
     }
 
     @Test
+    void rejectsAnUnknownCurrencyAsABadRequest() throws Exception {
+        mvc.perform(post("/api/v1/accounts")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"Odd money\",\"baseCurrency\":\"ZZZ\"}"))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void readinessIncludesTheDatabase() throws Exception {
+        mvc.perform(get("/actuator/health/readiness"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.components.db.status").value("UP"));
+    }
+
+    @Test
     void persistsTheFullModelAndKeepsAccountsIsolated() throws Exception {
         Instant now = clock.instant();
         Account mine = accountService.open("Mine", AccountOwnerType.INDIVIDUAL, TradingMode.PAPER, Money.USD);

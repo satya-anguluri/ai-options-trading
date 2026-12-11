@@ -26,9 +26,18 @@ variable "trading_mode" {
 }
 
 variable "vpc_cidr" {
-  description = "CIDR block for the VPC."
+  description = "CIDR block for the VPC, /16 to /20. Every subnet is a /24, so the load balancer always has room."
   type        = string
   default     = "10.40.0.0/16"
+
+  validation {
+    condition = (
+      can(cidrhost(var.vpc_cidr, 0)) &&
+      tonumber(split("/", var.vpc_cidr)[1]) >= 16 &&
+      tonumber(split("/", var.vpc_cidr)[1]) <= 20
+    )
+    error_message = "vpc_cidr must be a CIDR block from /16 to /20, so each subnet can be a /24."
+  }
 }
 
 variable "allowed_ingress_cidrs" {

@@ -36,6 +36,17 @@ terraform plan -var-file=environments/paper.tfvars
 terraform apply -var-file=environments/paper.tfvars
 ```
 
+**First deploy into a new environment.** The ECR repository is created by this same configuration,
+so on the very first apply it is empty and a task would have no image to start. Create the
+repository first, push the image, then apply everything:
+
+```bash
+terraform apply -var-file=environments/paper.tfvars -target=aws_ecr_repository.app
+# build and push the image to the ecr_repository_url output, then set container_image
+# in paper.tfvars to that repository pinned by digest (repo@sha256:...)
+terraform apply -var-file=environments/paper.tfvars
+```
+
 To ship a new version, push the image to the ECR repository (`ecr_repository_url` output), set
 `container_image` to the new digest and apply. Flyway migrates the database on startup.
 

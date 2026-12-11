@@ -40,6 +40,12 @@ management:
     health:
       probes:
         enabled: true
+      group:
+        # The load balancer checks readiness. Including the database means a task that can no longer
+        # open connections (for example after RDS rotates the master password) is marked unhealthy and
+        # replaced, and the replacement starts with the current secret.
+        readiness:
+          include: readinessState,db
       show-details: never
       show-components: always
   health:
