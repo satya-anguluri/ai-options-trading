@@ -3,6 +3,7 @@ package com.aioptionstrading.risk;
 import static com.aioptionstrading.strategy.evaluation.TestChains.get;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.aioptionstrading.decision.DecisionType;
 import com.aioptionstrading.market.OptionRight;
 import com.aioptionstrading.strategy.evaluation.CandidateGenerator;
 import com.aioptionstrading.strategy.evaluation.ChainSnapshot;
@@ -19,6 +20,7 @@ import com.aioptionstrading.strategy.evaluation.StrategyEvaluation;
 import com.aioptionstrading.strategy.evaluation.StrategyEvaluator;
 import com.aioptionstrading.strategy.evaluation.StrategyRanker;
 import com.aioptionstrading.strategy.evaluation.StrategyRegistry;
+import com.aioptionstrading.strategy.evaluation.StrategyType;
 import com.aioptionstrading.strategy.evaluation.TestChains;
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -83,6 +85,26 @@ class StressAndAllocationTest {
         assertThat(totalMaxLoss).isLessThanOrEqualTo(new BigDecimal("5000"));
         assertThat(plan.skipped()).isNotEmpty();
         assertThat(plan.cashUnused()).isGreaterThan(new BigDecimal("50000"));
+    }
+
+    @Test
+    void coveredCallOnHeldSharesAddsOnlyTheShortCallsDelta() {
+        StrategyEvaluator evaluator = new StrategyEvaluator(StrategyRegistry.defaults(), TestChains.PRICING,
+                LiquidityPolicy.defaults(), CostModel.defaults());
+        StrategyEvaluation covered = new CandidateGenerator(GenerationPolicy.defaults(), TestChains.PRICING)
+                .generate(chain, new Holdings(100, new BigDecimal("100000"))).stream()
+                .filter(c -> c.type() == StrategyType.COVERED_CALL && c.usesHeldShares())
+                .findFirst()
+                .map(c -> evaluator.evaluate(c, chain.underlyingPrice(), new Outlook(0.35, 0.25, "test")))
+                .orElseThrow();
+
+        TradeProposal proposal = Proposals.open(DecisionType.ENTER, covered, 1, BigDecimal.ZERO,
+                stress.test(covered.candidate().legs(), chain.underlyingPrice()), "Tech", "megacap");
+
+        // The 100 shares are already in the portfolio's delta; only the short call is new.
+        assertThat(covered.greeks().delta().doubleValue()).isPositive();
+        assertThat(proposal.deltaPerUnit().doubleValue()).isNegative().isGreaterThan(-100);
+        assertThat(proposal.deltaPerUnit()).isEqualByComparingTo(StrategyRanker.incrementalDelta(covered));
     }
 
     @Test
