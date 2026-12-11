@@ -134,11 +134,49 @@ class UnusualWhalesStreamTest {
 
         sockets.get(0).receive(alert);
         sockets.get(0).receive(alert);
-        sockets.get(0).receive("[\"flow-alerts\",{\"ticker\":\"NOID\"}]");
-        sockets.get(0).receive("[\"flow-alerts\",{\"ticker\":\"NOID\"}]");
+        sockets.get(0).receive("[\"flow-alerts\",{\"ticker\":\"NOID\",\"executed_at\":1726670212748}]");
+        sockets.get(0).receive("[\"flow-alerts\",{\"ticker\":\"NOID\",\"executed_at\":1726670212748}]");
 
         assertThat(received).hasSize(2);
         assertThat(stream.duplicateMessages()).isEqualTo(2);
+    }
+
+    @Test
+    void untimedValuesThatReturnToAnEarlierValueAreStillDelivered() {
+        stream.start();
+        List<com.aioptionstrading.marketdata.ImpliedVolatilityPoint> iv = new ArrayList<>();
+        stream.subscribe(StreamChannel.INTERPOLATED_IV, "AAPL", iv::add);
+        String a = "[\"interpolated_iv:AAPL\",{\"ticker\":\"AAPL\",\"date\":\"2024-09-18\",\"days\":30,"
+                + "\"volatility\":0.299,\"implied_move_perc\":0.058}]";
+        String b = a.replace("0.299", "0.301");
+
+        sockets.get(0).receive(a);
+        now = now.plusSeconds(5);
+        sockets.get(0).receive(b);
+        now = now.plusSeconds(5);
+        sockets.get(0).receive(a);
+
+        assertThat(iv).extracting(p -> p.impliedVolatility().toPlainString()).containsExactly("0.299", "0.301", "0.299");
+        assertThat(iv).extracting(p -> p.provenance().asOf()).doesNotHaveDuplicates();
+        assertThat(stream.duplicateMessages()).isZero();
+    }
+
+    @Test
+    void aTypedListenerOnTheWholeChannelIgnoresOneTickerFrames() {
+        stream.start();
+        List<com.aioptionstrading.marketdata.OptionTrade> all = new ArrayList<>();
+        List<com.aioptionstrading.marketdata.OptionTrade> tsla = new ArrayList<>();
+        stream.subscribe(StreamChannel.OPTION_TRADES, null, all::add);
+        stream.subscribe(StreamChannel.OPTION_TRADES, "TSLA", tsla::add);
+        String perTicker = fixture("socket-option-trade.json");
+        String whole = perTicker.replace("[\"option_trades:TSLA\"", "[\"option_trades\"");
+
+        sockets.get(0).receive(whole);
+        sockets.get(0).receive(perTicker);
+
+        assertThat(all).hasSize(1);
+        assertThat(tsla).hasSize(1);
+        assertThat(stream.unreadableRecords()).isZero();
     }
 
     @Test
