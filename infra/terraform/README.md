@@ -29,21 +29,17 @@ internet ──443──> ALB (public subnets, allowed CIDRs only, TLS 1.2+/1.3)
    (`{"key_id": "...", "secret": "..."}`) and set `paper_broker_secret_arn`. Credentials are
    never passed through Terraform, so they never enter state.
 
+The ECR repository is created by this same configuration, so on the very first deploy it is
+empty and a task would have no image to start. Create the repository first, push the image, then
+apply everything:
+
 ```bash
 cd infra/terraform
 terraform init -backend-config=environments/paper.backend.hcl
-terraform plan -var-file=environments/paper.tfvars
-terraform apply -var-file=environments/paper.tfvars
-```
-
-**First deploy into a new environment.** The ECR repository is created by this same configuration,
-so on the very first apply it is empty and a task would have no image to start. Create the
-repository first, push the image, then apply everything:
-
-```bash
 terraform apply -var-file=environments/paper.tfvars -target=aws_ecr_repository.app
 # build and push the image to the ecr_repository_url output, then set container_image
 # in paper.tfvars to that repository pinned by digest (repo@sha256:...)
+terraform plan -var-file=environments/paper.tfvars
 terraform apply -var-file=environments/paper.tfvars
 ```
 

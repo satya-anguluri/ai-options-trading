@@ -7,8 +7,9 @@ locals {
   health_path   = "/actuator/health/readiness"
   inject_broker = var.paper_broker_secret_arn != null
 
-  # Bits added to the VPC prefix so every subnet is a /24 (a /16 VPC adds 8, a /20 adds 4).
-  subnet_newbits = 24 - tonumber(split("/", var.vpc_cidr)[1])
+  # Bits added to the VPC prefix for each subnet. /16 to /19 VPCs keep the original 8, so their
+  # subnets never change; smaller VPCs add fewer so every subnet is at least the /27 an ALB needs.
+  subnet_newbits = min(8, 27 - tonumber(split("/", var.vpc_cidr)[1]))
 }
 
 data "aws_availability_zones" "available" {
