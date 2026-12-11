@@ -13,9 +13,10 @@ layer (INT-005) will supply the `Outlook` and `MarketRegime`.
    with every evaluation; `withExecutionDisabled` switches a strategy off under a new version.
 2. **Candidates** (`CandidateGenerator`): one candidate per template, strikes chosen by delta. The
    primary expiry is the one in 30 to 120 days closest to 75 (the 60 to 120 day research horizon);
-   calendars and diagonals buy an expiry at least 21 days later; LEAPS need 270 days or more.
-   Covered calls, protective puts and collars need 100 shares; cash-secured puts need the strike
-   value in cash. All limits are in `GenerationPolicy`.
+   calendars and diagonals buy an expiry at least 21 days later; LEAPS need 270 days or more
+   and always expire after the short leg they cover. Covered calls, protective puts and collars
+   hold as many shares as their contract delivers (usually 100); calls can only be sold against
+   shares no other call covers. Cash-secured puts need the strike value in cash. All limits are in `GenerationPolicy`.
 3. **Evaluation** (`StrategyEvaluator`), per strategy unit:
    - payoff at the first expiry: exact break-evens, maximum profit and loss when all legs expire
      together; modeled with Black-Scholes and flagged when some legs expire later;

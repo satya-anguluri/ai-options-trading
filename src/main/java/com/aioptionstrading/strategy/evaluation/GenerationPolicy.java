@@ -11,6 +11,12 @@ public record GenerationPolicy(int minDays, int maxDays, int preferredDays, int 
         if (minDays <= 0 || maxDays < minDays || preferredDays < minDays || preferredDays > maxDays) {
             throw new IllegalArgumentException("Invalid expiry window");
         }
+        if (calendarGapDays <= 0) {
+            throw new IllegalArgumentException("calendarGapDays must be positive");
+        }
+        if (leapsMinDays <= maxDays) {
+            throw new IllegalArgumentException("leapsMinDays must be beyond maxDays, so a LEAPS outlives any short leg");
+        }
     }
 
     public static GenerationPolicy defaults() {
