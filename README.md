@@ -21,6 +21,11 @@ MySQL and AWS, and is designed so every decision, order and dollar can be traced
 | AWS | Terraform in `infra/terraform`: VPC, ALB (HTTPS only), ECS Fargate, RDS MySQL with encrypted storage and automated backups, ECR, Secrets Manager, CloudWatch logs and alarms |
 | CI | GitHub Actions: unit and application tests, Flyway migrations against a real MySQL container, Docker image build, Terraform format and validate |
 
+## Market data
+
+Unusual Whales market data (REST and websocket) is off by default. See
+[docs/unusual-whales.md](docs/unusual-whales.md) for setup, what is normalized and what is still a gap.
+
 ## Run it locally
 
 Prerequisites: Java 21, Maven 3.9+, Docker.

@@ -1,0 +1,4 @@
+{"data":[
+{"event":"Consumer sentiment (final)","forecast":"69.4","prev":"69.4","reported_period":"December","time":"2023-12-22T15:00:00.000Z","type":"report"},
+{"event":"FOMC meeting","forecast":null,"prev":"0.0%","reported_period":"","time":"2023-12-13T19:00:00.000Z","type":"fomc"}
+]}

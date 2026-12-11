@@ -1,0 +1,5 @@
+{"data":[
+{"date":"2025-05-30T00:00:00.000Z","days":1,"implied_move_perc":"0.003","percentile":"100","volatility":"1.739"},
+{"date":"2025-05-30T00:00:00.000Z","days":5,"implied_move_perc":"0.02","percentile":"94.737","volatility":"0.696"},
+{"date":"2025-05-30T00:00:00.000Z","days":30,"implied_move_perc":"0.058","percentile":"77.193","volatility":"0.299"}
+]}
