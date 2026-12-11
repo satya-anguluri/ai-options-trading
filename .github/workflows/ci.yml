@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build, test and validate migrations
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      # Unit tests, the H2 application test, and MySqlMigrationIT, which applies every Flyway
+      # migration to a real MySQL 8.4 container and validates the schema against the entities.
+      - name: Maven verify
+        run: mvn -B verify
+
+      - name: Require the MySQL migration test to have run
+        run: |
+          report=target/failsafe-reports/TEST-com.aioptionstrading.MySqlMigrationIT.xml
+          test -f "$report"
+          grep -q 'skipped="0"' "$report"
+          grep -q 'failures="0"' "$report"
+          grep -q 'errors="0"' "$report"
+
+      - name: Build container image
+        run: docker build -t ai-options-trading:ci .
+
+  terraform:
+    name: Validate AWS infrastructure
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra/terraform
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+
+      - name: Format
+        run: terraform fmt -check -recursive -diff
+
+      - name: Init (no backend)
+        run: terraform init -backend=false -input=false
+
+      - name: Validate
+        run: terraform validate

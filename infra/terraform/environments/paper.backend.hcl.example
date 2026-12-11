@@ -1,0 +1,7 @@
+# Copy to paper.backend.hcl (git-ignored) and use with:
+#   terraform init -backend-config=environments/paper.backend.hcl
+bucket         = "your-terraform-state-bucket"
+key            = "ai-options-trading/paper-dev/terraform.tfstate"
+region         = "us-east-1"
+dynamodb_table = "your-terraform-lock-table"
+encrypt        = true

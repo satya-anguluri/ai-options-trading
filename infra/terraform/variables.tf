@@ -1,0 +1,118 @@
+variable "aws_region" {
+  description = "AWS region to deploy into."
+  type        = string
+  default     = "us-east-1"
+}
+
+variable "environment" {
+  description = "Short environment name, used in resource names (for example paper-dev)."
+  type        = string
+
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9-]{2,20}$", var.environment))
+    error_message = "Use 3-21 lowercase letters, digits or hyphens."
+  }
+}
+
+variable "trading_mode" {
+  description = "Trading mode of this deployment. Only PAPER is accepted until live trading is separately authorized."
+  type        = string
+  default     = "PAPER"
+
+  validation {
+    condition     = var.trading_mode == "PAPER"
+    error_message = "Only PAPER deployments are supported. Live trading needs its own recorded authorization (INT-013)."
+  }
+}
+
+variable "vpc_cidr" {
+  description = "CIDR block for the VPC."
+  type        = string
+  default     = "10.40.0.0/16"
+}
+
+variable "allowed_ingress_cidrs" {
+  description = "CIDR blocks allowed to reach the load balancer over HTTPS. There is no open default."
+  type        = list(string)
+}
+
+variable "certificate_arn" {
+  description = "ACM certificate ARN for the HTTPS listener."
+  type        = string
+}
+
+variable "container_image" {
+  description = "Full image reference to run, ideally pinned by digest (repo@sha256:...)."
+  type        = string
+}
+
+variable "desired_count" {
+  description = "Number of application tasks."
+  type        = number
+  default     = 1
+}
+
+variable "task_cpu" {
+  description = "Fargate task CPU units."
+  type        = number
+  default     = 512
+}
+
+variable "task_memory" {
+  description = "Fargate task memory (MiB)."
+  type        = number
+  default     = 1024
+}
+
+variable "db_instance_class" {
+  description = "RDS instance class."
+  type        = string
+  default     = "db.t4g.micro"
+}
+
+variable "db_allocated_storage" {
+  description = "Initial RDS storage (GiB)."
+  type        = number
+  default     = 20
+}
+
+variable "db_max_allocated_storage" {
+  description = "Upper bound for RDS storage autoscaling (GiB)."
+  type        = number
+  default     = 100
+}
+
+variable "db_backup_retention_days" {
+  description = "Days of automated RDS backups (point-in-time restore window)."
+  type        = number
+  default     = 7
+
+  validation {
+    condition     = var.db_backup_retention_days >= 1
+    error_message = "Automated backups must stay enabled."
+  }
+}
+
+variable "db_multi_az" {
+  description = "Run RDS in Multi-AZ mode."
+  type        = bool
+  default     = false
+}
+
+variable "paper_broker_secret_arn" {
+  description = "Optional Secrets Manager ARN holding paper brokerage credentials as JSON {\"key_id\":..., \"secret\":...}. Created outside Terraform so no credential enters state."
+  type        = string
+  default     = null
+}
+
+variable "alarm_email" {
+  description = "Optional email address subscribed to alarm notifications."
+  type        = string
+  default     = null
+}
+
+variable "log_retention_days" {
+  description = "CloudWatch Logs retention for application logs."
+  type        = number
+  default     = 30
+}

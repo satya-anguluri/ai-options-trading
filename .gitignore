@@ -1,0 +1,23 @@
+target/
+*.iml
+.idea/
+.vscode/
+.DS_Store
+*.log
+
+# Never commit credentials or local overrides
+.env
+*.env
+application-secrets.yml
+
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
+crash.log
+
+# Terraform backend settings
+*.backend.hcl
+!*.backend.hcl.example

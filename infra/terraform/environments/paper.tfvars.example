@@ -1,0 +1,12 @@
+# Copy to paper.tfvars (git-ignored) and fill in. No secrets belong in this file.
+environment           = "paper-dev"
+aws_region            = "us-east-1"
+allowed_ingress_cidrs = ["203.0.113.10/32"]
+certificate_arn       = "arn:aws:acm:us-east-1:123456789012:certificate/00000000-0000-0000-0000-000000000000"
+container_image       = "123456789012.dkr.ecr.us-east-1.amazonaws.com/ai-options-trading-paper-dev@sha256:<digest>"
+
+# Optional: a Secrets Manager secret you created yourself with paper brokerage keys.
+# paper_broker_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:aot-paper-dev/paper-broker-AbCdEf"
+
+# Optional: alarm notifications by email.
+# alarm_email = "you@example.com"
