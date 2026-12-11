@@ -41,6 +41,13 @@ public class UnusualWhalesConfiguration {
         return new UnusualWhalesMarketData(client, clock);
     }
 
+    @Bean
+    @ConditionalOnProperty(prefix = "integrations.unusual-whales", name = "enabled", havingValue = "true")
+    UnusualWhalesStrategyInputs unusualWhalesStrategyInputs(UnusualWhalesMarketData marketData, Clock clock) {
+        return new UnusualWhalesStrategyInputs(marketData, WhalesSignalPolicy.defaults(),
+                InputFreshness.defaults(), clock);
+    }
+
     @Bean(destroyMethod = "shutdownNow")
     @ConditionalOnProperty(prefix = "integrations.unusual-whales", name = {"enabled", "stream.enabled"},
             havingValue = "true")
