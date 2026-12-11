@@ -21,7 +21,7 @@ resource "aws_subnet" "public" {
 
   vpc_id            = aws_vpc.this.id
   availability_zone = local.azs[count.index]
-  cidr_block        = cidrsubnet(var.vpc_cidr, 8, count.index)
+  cidr_block        = cidrsubnet(var.vpc_cidr, local.subnet_newbits, count.index)
 
   tags = {
     Name = "${local.name}-public-${local.azs[count.index]}"
@@ -33,7 +33,7 @@ resource "aws_subnet" "private" {
 
   vpc_id            = aws_vpc.this.id
   availability_zone = local.azs[count.index]
-  cidr_block        = cidrsubnet(var.vpc_cidr, 8, count.index + 10)
+  cidr_block        = cidrsubnet(var.vpc_cidr, local.subnet_newbits, count.index + 10)
 
   tags = {
     Name = "${local.name}-private-${local.azs[count.index]}"
