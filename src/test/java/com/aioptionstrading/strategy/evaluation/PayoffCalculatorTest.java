@@ -89,4 +89,14 @@ class PayoffCalculatorTest {
         assertThat(p.maxProfit()).isPositive();
         assertThat(p.breakEvens()).hasSize(2);
     }
+
+    @Test
+    void calendarLossIsUnboundedWhenTheUnderlyingPaysDividends() {
+        PayoffCalculator withDividends = new PayoffCalculator(
+                new PricingAssumptions(TestChains.TRADE_DATE, 0.04, 0.02, 0.30));
+        List<Leg> legs = List.of(Leg.option(get(chain, 45, OptionRight.CALL, 100), LegSide.SELL, 1),
+                Leg.option(get(chain, 400, OptionRight.CALL, 100), LegSide.BUY, 1));
+        assertThat(withDividends.analyze(legs).unboundedLoss()).isTrue();
+        assertThat(calculator.analyze(legs).unboundedLoss()).isFalse();
+    }
 }

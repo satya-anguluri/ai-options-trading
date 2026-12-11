@@ -24,6 +24,11 @@ public record CostModel(BigDecimal commissionPerContract, BigDecimal spreadFract
         return new CostModel(new BigDecimal("0.65"), new BigDecimal("0.50"));
     }
 
+    /** Commissions and slippage to open one unit: half of {@link #roundTripCost}. */
+    public BigDecimal entryCost(List<Leg> legs) {
+        return roundTripCost(legs).divide(BigDecimal.valueOf(2), 4, RoundingMode.HALF_EVEN);
+    }
+
     public BigDecimal roundTripCost(List<Leg> legs) {
         BigDecimal total = BigDecimal.ZERO;
         for (Leg leg : legs) {

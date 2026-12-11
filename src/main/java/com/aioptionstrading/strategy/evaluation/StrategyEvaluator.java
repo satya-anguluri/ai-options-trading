@@ -60,20 +60,21 @@ public final class StrategyEvaluator {
                 + pct(pricing.dividendYield()));
 
         return new StrategyEvaluation(candidate, registry.definition(candidate.type()), payoff,
-                capitalRequired(payoff), greeks, liquidity, value, assumptions);
+                capitalRequired(payoff, costModel.entryCost(legs)), greeks, liquidity, value, assumptions);
     }
 
     /**
-     * Cash or collateral needed to hold one unit: the larger of the maximum loss and the net debit.
-     * For a credit spread that is the width less the credit; for a cash-secured put the strike
-     * value less the premium; for a covered call the share cost less the premium.
+     * Cash or collateral needed to open and hold one unit: the larger of the maximum loss and the
+     * net debit at mid, plus the commissions and slippage paid on entry. For a credit spread that
+     * is the width less the credit; for a cash-secured put the strike value less the premium; for
+     * a covered call the share cost less the premium.
      */
-    static BigDecimal capitalRequired(PayoffProfile payoff) {
+    static BigDecimal capitalRequired(PayoffProfile payoff, BigDecimal entryCost) {
         if (payoff.unboundedLoss()) {
             return null;
         }
         BigDecimal debit = payoff.netDebit().max(BigDecimal.ZERO);
-        return payoff.maxLoss().max(debit).setScale(4, RoundingMode.HALF_EVEN);
+        return payoff.maxLoss().max(debit).add(entryCost).setScale(4, RoundingMode.HALF_EVEN);
     }
 
     PositionGreeks greeks(List<Leg> legs, BigDecimal underlyingPrice) {

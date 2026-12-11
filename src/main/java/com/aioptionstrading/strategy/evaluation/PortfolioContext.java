@@ -9,7 +9,9 @@ import java.util.Objects;
  *
  * @param availableCash cash free for new positions
  * @param netDelta the portfolio's current net delta in shares for this underlying
- * @param maxAbsNetDelta largest allowed absolute net delta after the trade, or {@code null} for no limit
+ * @param maxAbsNetDelta largest allowed absolute net delta after the trade, or {@code null} for no limit.
+ *     A trade that brings an over-limit portfolio closer to zero is allowed even if the result is
+ *     still above the limit, so the ranker never blocks a hedge; the risk engine applies the same rule.
  * @param evidence historical evidence score per strategy type, 0 to 1 (from backtests or paper
  *     trading); a missing type scores 0, which halves its ranking weight rather than excluding it
  */
