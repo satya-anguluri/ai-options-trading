@@ -14,8 +14,9 @@ import java.util.Optional;
 /**
  * Builds one candidate per supported strategy template from an option chain, choosing strikes by
  * delta. A template is skipped when the chain lacks the strikes or expiries it needs, or the
- * account lacks the shares or cash a covered strategy requires. Analysis-only templates are
- * included so they can be compared; the ranker decides what is executable.
+ * account lacks the shares or cash a covered strategy requires. Covered structures hold as many
+ * shares as the chosen contract delivers. Analysis-only templates are included so they can be
+ * compared; the ranker decides what is executable.
  */
 public final class CandidateGenerator {
 
@@ -51,18 +52,21 @@ public final class CandidateGenerator {
         b.strangle(out, StrategyType.LONG_STRANGLE, BUY);
         b.straddle(out, StrategyType.SHORT_STRADDLE, SELL);
         b.strangle(out, StrategyType.SHORT_STRANGLE, SELL);
+        b.nakedCall(out);
+        b.callRatioSpread(out);
 
         Optional<LocalDate> later = chain.expirations().stream()
                 .filter(e -> chain.daysToExpiry(e) >= chain.daysToExpiry(exp) + policy.calendarGapDays())
                 .findFirst();
         later.ifPresent(l -> b.calendar(out, l));
+        // The long LEAPS leg must outlive the short call it covers.
         Optional<LocalDate> leaps = chain.expirations().stream()
-                .filter(e -> chain.daysToExpiry(e) >= policy.leapsMinDays())
+                .filter(e -> e.isAfter(exp) && chain.daysToExpiry(e) >= policy.leapsMinDays())
                 .findFirst();
         leaps.ifPresent(l -> b.leaps(out, l));
 
-        if (holdings.shares() >= 100) {
-            b.covered(out, holdings.sharesFreeForCalls() >= 100);
+        if (holdings.shares() > 0) {
+            b.covered(out, holdings);
         }
         b.cashSecuredPut(out, holdings.cash());
         return out;
@@ -215,22 +219,51 @@ public final class CandidateGenerator {
                             Leg.option(deep.get(), BUY, 1), Leg.option(s, SELL, 1)));
         }
 
-        void covered(List<Candidate> out, boolean canSellCall) {
-            Leg shares = Leg.stock(BUY, 100, spot);
+        /** A naked call: short volatility with unbounded loss, for analysis only. */
+        void nakedCall(List<Candidate> out) {
+            byDelta(exp, OptionRight.CALL, 0.20).ifPresent(c -> add(out, StrategyType.NAKED_CALL,
+                    "Naked call " + label(c), Leg.option(c, SELL, 1)));
+        }
+
+        /** A 1x2 call ratio spread: one call bought near the money, two sold further out. */
+        void callRatioSpread(List<Candidate> out) {
+            Optional<OptionQuote> bought = byDelta(exp, OptionRight.CALL, 0.50);
+            Optional<OptionQuote> sold = byDelta(exp, OptionRight.CALL, 0.25);
+            if (bought.isEmpty() || sold.isEmpty() || sold.get().strike().compareTo(bought.get().strike()) <= 0) {
+                return;
+            }
+            add(out, StrategyType.CALL_RATIO_SPREAD, "Call ratio spread " + label(bought.get()) + "/"
+                    + label(sold.get()) + " x2", Leg.option(bought.get(), BUY, 1), Leg.option(sold.get(), SELL, 2));
+        }
+
+        /**
+         * Covered calls and collars sell a call, so they need shares no other call covers; a
+         * protective put can use any held shares. Each holds the shares its contract delivers.
+         */
+        void covered(List<Candidate> out, Holdings holdings) {
             Optional<OptionQuote> call = byDelta(exp, OptionRight.CALL, 0.30);
             Optional<OptionQuote> put = byDelta(exp, OptionRight.PUT, -0.30);
-            call.filter(c -> canSellCall).ifPresent(c -> out.add(new Candidate(StrategyType.COVERED_CALL, chain.underlying(),
-                    List.of(shares, Leg.option(c, SELL, 1)), "Covered call " + label(c), true)));
-            put.ifPresent(p -> out.add(new Candidate(StrategyType.PROTECTIVE_PUT, chain.underlying(),
-                    List.of(shares, Leg.option(p, BUY, 1)), "Protective put " + label(p), true)));
+            call.filter(c -> holdings.sharesFreeForCalls() >= c.multiplier()).ifPresent(c -> out.add(new Candidate(
+                    StrategyType.COVERED_CALL, chain.underlying(), List.of(sharesFor(c), Leg.option(c, SELL, 1)),
+                    "Covered call " + label(c), true)));
+            put.filter(p -> holdings.shares() >= p.multiplier()).ifPresent(p -> out.add(new Candidate(
+                    StrategyType.PROTECTIVE_PUT, chain.underlying(), List.of(sharesFor(p), Leg.option(p, BUY, 1)),
+                    "Protective put " + label(p), true)));
             Optional<OptionQuote> collarPut = byDelta(exp, OptionRight.PUT, -0.25);
             Optional<OptionQuote> collarCall = byDelta(exp, OptionRight.CALL, 0.25);
-            if (canSellCall && collarPut.isPresent() && collarCall.isPresent()
+            if (collarPut.isPresent() && collarCall.isPresent()
+                    && collarPut.get().multiplier() == collarCall.get().multiplier()
+                    && holdings.sharesFreeForCalls() >= collarCall.get().multiplier()
                     && collarPut.get().strike().compareTo(collarCall.get().strike()) < 0) {
                 out.add(new Candidate(StrategyType.COLLAR, chain.underlying(),
-                        List.of(shares, Leg.option(collarPut.get(), BUY, 1), Leg.option(collarCall.get(), SELL, 1)),
+                        List.of(sharesFor(collarCall.get()), Leg.option(collarPut.get(), BUY, 1),
+                                Leg.option(collarCall.get(), SELL, 1)),
                         "Collar " + label(collarPut.get()) + "/" + label(collarCall.get()), true));
             }
+        }
+
+        private Leg sharesFor(OptionQuote contract) {
+            return Leg.stock(BUY, contract.multiplier(), spot);
         }
 
         void cashSecuredPut(List<Candidate> out, BigDecimal cash) {
