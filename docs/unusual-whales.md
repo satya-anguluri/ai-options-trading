@@ -48,7 +48,7 @@ is left out of logs, error messages, health details and `toString()`, and the te
 | Earnings | `/api/earnings/{ticker}` | `EarningsReport` | none given |
 | Economic events, FOMC, Fed speakers | `/api/market/economic-calendar` | `EconomicEvent` | none given |
 | Gamma, delta, charm and vanna exposure by strike | `/api/stock/{ticker}/spot-exposures/strike` (paged, 500 a page, read until an empty page) | `StrikeExposure`, `GreekExposure` | each strike's `time` |
-| Charm and vanna per contract | `/api/stock/{ticker}/greeks` (one expiry), joined onto the chain by option symbol | `OptionContractSnapshot.charm()`, `vanna()` | as the chain |
+| Charm and vanna per contract | `/api/stock/{ticker}/greeks` (one expiry), joined onto the chain by option symbol, or by strike and side when a row has no symbol | `OptionContractSnapshot.charm()`, `vanna()` | the Greeks row's market date, in `charmVannaProvenance` |
 | Income, balance sheet, cash flow and reported EPS | `/api/stock/{ticker}/financials` | `CompanyFinancials` | none given |
 
 A value with no provider timestamp counts as stale (`DataProvenance.isStaleAt`), because its

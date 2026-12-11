@@ -1,0 +1,5 @@
+{"data":[
+{"strike":"185.0","date":"2024-02-01T00:00:00.000Z","expiry":"2024-02-02T00:00:00.000Z","call_charm":"9.32","call_vanna":"-0.91","call_delta":"0.5","put_charm":"9.10","put_vanna":"-0.88"},
+{"strike":"150","date":"2024-02-01T00:00:00.000Z","expiry":"2024-02-02T00:00:00.000Z","call_charm":"0.01","call_vanna":"0.02","put_charm":"0.4","put_vanna":"0.12"},
+{"strike":"150","date":"2024-02-01T00:00:00.000Z","expiry":"2024-02-09T00:00:00.000Z","call_charm":"77","call_vanna":"77","put_charm":"77","put_vanna":"77"}
+]}

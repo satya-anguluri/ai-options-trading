@@ -9,6 +9,7 @@ import static com.aioptionstrading.marketdata.unusualwhales.UwJson.text;
 import static com.aioptionstrading.marketdata.unusualwhales.UwJson.whole;
 
 import com.aioptionstrading.market.OccSymbol;
+import com.aioptionstrading.market.OptionRight;
 import com.aioptionstrading.marketdata.CompanyFinancials;
 import com.aioptionstrading.marketdata.CompanyFinancials.BalanceSheet;
 import com.aioptionstrading.marketdata.CompanyFinancials.CashFlowStatement;
@@ -104,7 +105,7 @@ public class UnusualWhalesMarketData {
                     decimal(row, "last_price"), decimal(row, "implied_volatility"), decimal(row, "delta"),
                     decimal(row, "gamma"), decimal(row, "theta"), decimal(row, "vega"), decimal(row, "rho"),
                     null, null, whole(row, "volume"), whole(row, "open_interest"), whole(row, "prev_oi"),
-                    decimal(row, "total_premium"), provenance(path, instant(row, "last_tape_time"))));
+                    decimal(row, "total_premium"), provenance(path, instant(row, "last_tape_time")), null));
         }
         if (unreadable > 0) {
             log.warn("Skipped {} option rows from {} with unreadable symbols", unreadable, path);
@@ -119,22 +120,28 @@ public class UnusualWhalesMarketData {
 
     /**
      * The same chain as {@link #optionChain} for one expiry, with each contract's charm and vanna
-     * joined in by option symbol from the per-strike Greeks endpoint. Contracts that endpoint does
-     * not list keep null charm and vanna.
+     * joined in from the per-strike Greeks endpoint. Rows are matched by option symbol where the
+     * provider sends one, and otherwise by strike and side. Contracts with no match keep null
+     * charm and vanna. Joined values carry their own provenance, dated by the Greeks row's market
+     * date, because they are calculated separately from the contract's quote.
      */
     public OptionChain optionChainWithCharmAndVanna(String ticker, LocalDate expiry, int maxPages) {
         Objects.requireNonNull(expiry, "charm and vanna are read one expiry at a time");
         OptionChain chain = optionChain(ticker, expiry, maxPages);
-        Map<OccSymbol, BigDecimal[]> secondOrder = charmAndVanna(chain.ticker(), expiry);
+        SecondOrderGreeks greeks = charmAndVanna(chain.ticker(), expiry);
         List<OptionContractSnapshot> joined = new ArrayList<>(chain.contracts().size());
         int unmatched = 0;
         for (OptionContractSnapshot contract : chain.contracts()) {
-            BigDecimal[] greeks = secondOrder.get(contract.symbol());
-            if (greeks == null) {
+            CharmVanna match = greeks.bySymbol().get(contract.symbol());
+            if (match == null) {
+                match = greeks.byStrike().get(new StrikeSide(contract.symbol().right(),
+                        contract.symbol().strike().stripTrailingZeros()));
+            }
+            if (match == null) {
                 unmatched++;
                 joined.add(contract);
             } else {
-                joined.add(contract.withCharmAndVanna(greeks[0], greeks[1]));
+                joined.add(contract.withCharmAndVanna(match.charm(), match.vanna(), match.provenance()));
             }
         }
         if (unmatched > 0) {
@@ -144,20 +151,43 @@ public class UnusualWhalesMarketData {
         return new OptionChain(chain.ticker(), List.copyOf(joined), chain.complete(), chain.skippedRows());
     }
 
-    /** Charm and vanna by contract from the per-strike Greeks of one expiry. */
-    private Map<OccSymbol, BigDecimal[]> charmAndVanna(String symbol, LocalDate expiry) {
+    private record CharmVanna(BigDecimal charm, BigDecimal vanna, DataProvenance provenance) {
+    }
+
+    private record StrikeSide(OptionRight right, BigDecimal strike) {
+    }
+
+    private record SecondOrderGreeks(Map<OccSymbol, CharmVanna> bySymbol, Map<StrikeSide, CharmVanna> byStrike) {
+    }
+
+    /** Charm and vanna for one expiry, keyed by option symbol and, for rows without one, by strike and side. */
+    private SecondOrderGreeks charmAndVanna(String symbol, LocalDate expiry) {
         String path = "/api/stock/" + symbol + "/greeks";
-        Map<OccSymbol, BigDecimal[]> out = new HashMap<>();
+        Map<OccSymbol, CharmVanna> bySymbol = new HashMap<>();
+        Map<StrikeSide, CharmVanna> byStrike = new HashMap<>();
         for (JsonNode row : rows(client.getData(path, Map.of("expiry", expiry.toString())))) {
-            for (String side : List.of("call", "put")) {
-                OccSymbol contract = occ(text(row, side + "_option_symbol"));
-                if (contract == null || !expiry.equals(contract.expiration())) {
-                    continue;
+            LocalDate rowExpiry = date(row, "expiry");
+            if (rowExpiry != null && !rowExpiry.equals(expiry)) {
+                continue;
+            }
+            DataProvenance source = provenance(path, endOfDay(date(row, "date")));
+            BigDecimal strike = decimal(row, "strike");
+            for (OptionRight right : OptionRight.values()) {
+                String side = right == OptionRight.CALL ? "call" : "put";
+                CharmVanna values = new CharmVanna(decimal(row, side + "_charm"), decimal(row, side + "_vanna"),
+                        source);
+                String sent = text(row, side + "_option_symbol");
+                OccSymbol contract = occ(sent);
+                if (contract != null) {
+                    if (expiry.equals(contract.expiration())) {
+                        bySymbol.put(contract, values);
+                    }
+                } else if (sent == null && strike != null && strike.signum() > 0) {
+                    byStrike.put(new StrikeSide(right, strike.stripTrailingZeros()), values);
                 }
-                out.put(contract, new BigDecimal[] {decimal(row, side + "_charm"), decimal(row, side + "_vanna")});
             }
         }
-        return out;
+        return new SecondOrderGreeks(bySymbol, byStrike);
     }
 
     /**

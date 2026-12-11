@@ -141,6 +141,46 @@ class UnusualWhalesExposureAndFundamentalsTest {
     }
 
     @Test
+    void charmAndVannaKeepTheirOwnSourceAndDate() {
+        transport.then(ok(fixture("option-contracts-page0.json"))).then(ok(fixture("greeks.json")));
+
+        UnusualWhalesMarketData.OptionChain chain = marketData().optionChainWithCharmAndVanna("AAPL", EXPIRY, 3);
+
+        // The put has no trade time, so its quote is undated, but its charm and vanna are dated by
+        // the Greeks row's market date (as of that day's close).
+        OptionContractSnapshot put = chain.contracts().get(1);
+        assertThat(put.provenance().endpoint()).isEqualTo("/api/stock/AAPL/option-contracts");
+        assertThat(put.provenance().asOf()).isNull();
+        assertThat(put.charmVannaProvenance().endpoint()).isEqualTo("/api/stock/AAPL/greeks");
+        assertThat(put.charmVannaProvenance().asOf()).isEqualTo(Instant.parse("2024-02-01T21:00:00Z"));
+        assertThat(put.charmVannaProvenance().receivedAt()).isEqualTo(NOW);
+        assertThat(put.charmVannaProvenance().isStaleAt(NOW, Duration.ofHours(1))).isFalse();
+        assertThat(put.provenance().isStaleAt(NOW, Duration.ofHours(1))).isTrue();
+
+        OptionContractSnapshot call = chain.contracts().get(0);
+        assertThat(call.provenance().asOf()).isEqualTo(Instant.parse("2024-02-01T20:59:58Z"));
+        assertThat(call.charmVannaProvenance().asOf()).isEqualTo(Instant.parse("2024-02-01T21:00:00Z"));
+    }
+
+    @Test
+    void greeksRowsWithoutOptionSymbolsAreMatchedByStrikeAndSide() {
+        transport.then(ok(fixture("option-contracts-page0.json")))
+                .then(ok(fixture("greeks-without-symbols.json")));
+
+        UnusualWhalesMarketData.OptionChain chain = marketData().optionChainWithCharmAndVanna("AAPL", EXPIRY, 3);
+
+        OptionContractSnapshot call = chain.contracts().get(0);
+        assertThat(call.charm()).isEqualByComparingTo("9.32");
+        assertThat(call.vanna()).isEqualByComparingTo("-0.91");
+        assertThat(call.charmVannaProvenance().endpoint()).isEqualTo("/api/stock/AAPL/greeks");
+
+        // The $150 put matches the 2024-02-02 row, not the later expiry's row with the same strike.
+        OptionContractSnapshot put = chain.contracts().get(1);
+        assertThat(put.charm()).isEqualByComparingTo("0.4");
+        assertThat(put.vanna()).isEqualByComparingTo("0.12");
+    }
+
+    @Test
     void contractsTheGreeksEndpointLeavesOutKeepNullCharmAndVanna() {
         transport.then(ok(fixture("option-contracts-page0.json"))).then(ok("{\"data\":[]}"));
 
@@ -149,6 +189,7 @@ class UnusualWhalesExposureAndFundamentalsTest {
         assertThat(chain.contracts()).hasSize(2).allSatisfy(contract -> {
             assertThat(contract.charm()).isNull();
             assertThat(contract.vanna()).isNull();
+            assertThat(contract.charmVannaProvenance()).isNull();
         });
     }
 
@@ -168,6 +209,7 @@ class UnusualWhalesExposureAndFundamentalsTest {
         assertThat(transport.uris).hasSize(1);
         assertThat(chain.contracts().get(0).charm()).isNull();
         assertThat(chain.contracts().get(0).vanna()).isNull();
+        assertThat(chain.contracts().get(0).charmVannaProvenance()).isNull();
     }
 
     @Test
