@@ -5,6 +5,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.aioptionstrading.config.ClockConfig;
 import com.aioptionstrading.marketdata.ProviderHealth;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.net.URI;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.actuate.health.Status;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -63,11 +67,28 @@ class UnusualWhalesWiringTest {
 
     @Test
     void streamIsBuiltOnlyWhenAlsoSwitchedOn() {
-        runner.withPropertyValues("integrations.unusual-whales.enabled=true",
+        // A fake connector, so starting the context never opens a real connection.
+        List<URI> connections = new ArrayList<>();
+        UwSocket.Connector fake = (uri, headers, listener) -> {
+            connections.add(uri);
+            return CompletableFuture.completedFuture(new UwSocket() {
+                @Override
+                public void send(String text) {
+                }
+
+                @Override
+                public void close() {
+                }
+            });
+        };
+        runner.withBean(UwSocket.Connector.class, () -> fake).withPropertyValues("integrations.unusual-whales.enabled=true",
                 "integrations.unusual-whales.token=" + UwTestSupport.TOKEN,
                 "integrations.unusual-whales.stream.enabled=true").run(context -> {
                     assertThat(context).hasSingleBean(UnusualWhalesStream.class);
                     assertThat(context.getBean(UnusualWhalesStream.class).isAutoStartup()).isTrue();
+                    assertThat(context.getBean(UnusualWhalesStream.class).isConnected()).isTrue();
+                    assertThat(connections).singleElement()
+                            .satisfies(uri -> assertThat(uri.getHost()).isEqualTo("api.unusualwhales.com"));
                 });
     }
 
