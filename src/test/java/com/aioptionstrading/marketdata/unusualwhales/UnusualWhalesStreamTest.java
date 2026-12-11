@@ -109,6 +109,25 @@ class UnusualWhalesStreamTest {
     }
 
     @Test
+    void typedSubscriptionsDeliverRecordsAndCountWhatCannotBeRead() {
+        stream.start();
+        List<com.aioptionstrading.marketdata.UnderlyingQuote> prices = new ArrayList<>();
+
+        stream.subscribe(StreamChannel.PRICE, "spy", prices::add);
+        sockets.get(0).receive(fixture("socket-price.json"));
+        sockets.get(0).receive("[\"price:SPY\",{\"ticker\":\"SPY\",\"time\":1726670327999}]");
+
+        assertThat(sockets.get(0).sent).contains("{\"channel\":\"price:SPY\",\"msg_type\":\"join\"}");
+        assertThat(prices).singleElement().satisfies(q -> {
+            assertThat(q.last()).isEqualByComparingTo("562.82");
+            assertThat(q.provenance().asOf()).isEqualTo(Instant.ofEpochMilli(1726670327692L));
+            assertThat(q.provenance().receivedAt()).isEqualTo(now);
+        });
+        assertThat(stream.unreadableRecords()).isEqualTo(1);
+        assertThat(received).isEmpty();
+    }
+
+    @Test
     void dropsRepeatedMessages() {
         stream.start();
         String alert = fixture("socket-flow-alert.json");

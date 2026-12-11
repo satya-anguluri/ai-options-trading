@@ -60,6 +60,7 @@ public class UnusualWhalesStream implements SmartLifecycle {
     private StringBuilder partial = new StringBuilder();
     private long malformedMessages;
     private long duplicateMessages;
+    private long unreadableRecords;
 
     public UnusualWhalesStream(UnusualWhalesProperties properties, UwSocket.Connector connector, ProviderHealth health,
             ObjectMapper json, Clock clock, Scheduler scheduler) {
@@ -94,6 +95,23 @@ public class UnusualWhalesStream implements SmartLifecycle {
         if (isNew && socket != null) {
             join(socket, channel);
         }
+    }
+
+    /**
+     * Receives a channel's messages as records, such as {@link StreamChannel#PRICE} for one ticker.
+     * Messages missing required fields are counted in {@link #unreadableRecords()} and skipped.
+     *
+     * @param ticker one ticker, or null for the whole channel
+     */
+    public <T> void subscribe(StreamChannel<T> channel, String ticker, Consumer<T> listener) {
+        subscribe(channel.forTicker(ticker), message -> {
+            T value = channel.read(message);
+            if (value == null) {
+                countUnreadableRecord(message.channel());
+            } else {
+                listener.accept(value);
+            }
+        });
     }
 
     /** Called after a reconnect with the window in which messages may have been missed. */
@@ -146,6 +164,11 @@ public class UnusualWhalesStream implements SmartLifecycle {
 
     public synchronized long duplicateMessages() {
         return duplicateMessages;
+    }
+
+    /** Messages a typed subscription received but could not turn into a record. */
+    public synchronized long unreadableRecords() {
+        return unreadableRecords;
     }
 
     private void connect() {
@@ -299,13 +322,21 @@ public class UnusualWhalesStream implements SmartLifecycle {
     }
 
     private static Instant eventTime(JsonNode payload) {
-        for (String field : List.of("executed_at", "timestamp", "tape_time", "created_at", "end_time")) {
+        for (String field : List.of("executed_at", "timestamp", "time", "tape_time", "created_at", "end_time")) {
             Instant at = UwJson.instant(payload, field);
             if (at != null) {
                 return at;
             }
         }
         return null;
+    }
+
+    private synchronized void countUnreadableRecord(String channel) {
+        unreadableRecords++;
+        if (unreadableRecords == 1 || unreadableRecords % 1000 == 0) {
+            log.warn("Skipped {} Unusual Whales stream messages missing required fields, latest on {}",
+                    unreadableRecords, channel);
+        }
     }
 
     private synchronized void countMalformed() {

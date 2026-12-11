@@ -355,6 +355,12 @@ public class UnusualWhalesMarketData {
 
     /** Builds a flow alert from a REST row or a stream message; returns null if the contract is unreadable. */
     FlowAlert flowAlert(JsonNode row, String source, boolean streamed) {
+        return flowAlert(row, streamed, at -> provenance(source, at));
+    }
+
+    /** The same, dated by {@code provenance} from the alert's own time. */
+    static FlowAlert flowAlert(JsonNode row, boolean streamed,
+            java.util.function.Function<Instant, DataProvenance> provenance) {
         OccSymbol contract = occ(text(row, "option_chain"));
         if (contract == null) {
             return null;
@@ -369,7 +375,7 @@ public class UnusualWhalesMarketData {
         return new FlowAlert(key, text(row, "ticker"), contract, rule, decimal(row, "total_premium"),
                 decimal(row, "total_ask_side_prem"), decimal(row, "total_bid_side_prem"), whole(row, "total_size"),
                 whole(row, "volume"), whole(row, "open_interest"), decimal(row, "underlying_price"),
-                flag(row, "has_sweep"), provenance(source, at));
+                flag(row, "has_sweep"), provenance.apply(at));
     }
 
     /** Market-wide net premium by interval for a trading date (today when null). */
@@ -445,7 +451,7 @@ public class UnusualWhalesMarketData {
         return data.isArray() ? data : List.of();
     }
 
-    private static OccSymbol occ(String symbol) {
+    static OccSymbol occ(String symbol) {
         if (symbol == null) {
             return null;
         }
@@ -457,7 +463,7 @@ public class UnusualWhalesMarketData {
     }
 
     /** Daily values are true as of the close; 4 p.m. New York is an upper bound. */
-    private static Instant endOfDay(LocalDate tradingDate) {
+    static Instant endOfDay(LocalDate tradingDate) {
         return tradingDate == null ? null
                 : tradingDate.atTime(16, 0).atZone(com.aioptionstrading.common.MarketTime.ZONE).toInstant();
     }
