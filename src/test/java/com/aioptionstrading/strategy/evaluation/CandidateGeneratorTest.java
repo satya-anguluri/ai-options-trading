@@ -1,0 +1,59 @@
+package com.aioptionstrading.strategy.evaluation;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.math.BigDecimal;
+import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
+import org.junit.jupiter.api.Test;
+
+class CandidateGeneratorTest {
+
+    private final CandidateGenerator generator = new CandidateGenerator(GenerationPolicy.defaults(), TestChains.PRICING);
+
+    private Set<StrategyType> types(List<Candidate> candidates) {
+        return candidates.stream().map(Candidate::type).collect(Collectors.toSet());
+    }
+
+    @Test
+    void cashOnlyAccountGetsAllNonCoveredTemplates() {
+        List<Candidate> candidates = generator.generate(TestChains.standard(), Holdings.cashOnly(new BigDecimal("50000")));
+        assertThat(types(candidates)).contains(StrategyType.LONG_CALL, StrategyType.LONG_PUT,
+                StrategyType.BULL_CALL_SPREAD, StrategyType.BEAR_PUT_SPREAD, StrategyType.BULL_PUT_SPREAD,
+                StrategyType.BEAR_CALL_SPREAD, StrategyType.IRON_CONDOR, StrategyType.LONG_CALL_BUTTERFLY,
+                StrategyType.LONG_STRADDLE, StrategyType.LONG_STRANGLE, StrategyType.CALL_CALENDAR,
+                StrategyType.CALL_DIAGONAL, StrategyType.LEAPS_CALL, StrategyType.POOR_MANS_COVERED_CALL,
+                StrategyType.CASH_SECURED_PUT, StrategyType.SHORT_STRADDLE, StrategyType.SHORT_STRANGLE);
+        assertThat(types(candidates)).doesNotContain(StrategyType.COVERED_CALL, StrategyType.PROTECTIVE_PUT,
+                StrategyType.COLLAR);
+    }
+
+    @Test
+    void sharesUnlockCoveredStrategies() {
+        List<Candidate> candidates = generator.generate(TestChains.standard(), new Holdings(200, BigDecimal.ZERO));
+        assertThat(types(candidates)).contains(StrategyType.COVERED_CALL, StrategyType.PROTECTIVE_PUT,
+                StrategyType.COLLAR);
+        assertThat(types(candidates)).doesNotContain(StrategyType.CASH_SECURED_PUT);
+        assertThat(candidates.stream().filter(c -> c.type() == StrategyType.COVERED_CALL).findFirst().orElseThrow()
+                .usesHeldShares()).isTrue();
+    }
+
+    @Test
+    void primaryExpiryIsClosestToPreferredInsideWindow() {
+        ChainSnapshot chain = TestChains.standard();
+        assertThat(generator.primaryExpiry(chain)).contains(TestChains.TRADE_DATE.plusDays(75));
+        ChainSnapshot shortOnly = TestChains.chain(100, 0.25, 7, 14);
+        assertThat(generator.primaryExpiry(shortOnly)).isEmpty();
+        assertThat(generator.generate(shortOnly, Holdings.cashOnly(BigDecimal.TEN))).isEmpty();
+    }
+
+    @Test
+    void creditSpreadSellsTheStrikeNearerTheMoney() {
+        Candidate spread = generator.generate(TestChains.standard(), Holdings.cashOnly(BigDecimal.ZERO)).stream()
+                .filter(c -> c.type() == StrategyType.BULL_PUT_SPREAD).findFirst().orElseThrow();
+        Leg sold = spread.legs().stream().filter(l -> l.side().sign() < 0).findFirst().orElseThrow();
+        Leg bought = spread.legs().stream().filter(l -> l.side().sign() > 0).findFirst().orElseThrow();
+        assertThat(sold.option().strike()).isGreaterThan(bought.option().strike());
+    }
+}
