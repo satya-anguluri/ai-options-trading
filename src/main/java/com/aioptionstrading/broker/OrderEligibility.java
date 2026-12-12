@@ -12,6 +12,7 @@ import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -27,13 +28,18 @@ import java.util.Set;
  * <ul>
  *   <li>The account must be able to trade and have options enabled.</li>
  *   <li>Buying to open one leg needs level {@link OptionsLevel#LONG}; selling to open one leg needs
- *       {@link OptionsLevel#COVERED} and must be covered: a call by shares already held, a put by
+ *       {@link OptionsLevel#COVERED} and must be covered: a call by shares already held that are
+ *       not already covering a held short call or a working sell-to-open call order, a put by
  *       options buying power for the strike.</li>
  *   <li>Several legs need {@link OptionsLevel#SPREADS}, at most the broker's leg limit, one
  *       underlying, no contract twice, leg ratios with no common factor, and every short leg
  *       covered by a long leg of the same right in the same order (Alpaca refuses uncovered short
- *       legs in a multi-leg order).</li>
- *   <li>Closing a position needs a position on the right side with enough contracts.</li>
+ *       legs in a multi-leg order). A long leg covers a short leg only if it expires no earlier.</li>
+ *   <li>Closing a position needs a position on the right side with enough contracts that are not
+ *       already reserved by working closing orders.</li>
+ *   <li>Only standard contracts of {@value #STANDARD_MULTIPLIER} shares: adjusted contracts (a root
+ *       ending in a digit, or a held position whose multiplier is not standard) are refused,
+ *       because their deliverable is not known here.</li>
  *   <li>A debit must fit within options buying power.</li>
  *   <li>Market orders only while the market is open; no opening orders in a contract that has
  *       expired, or that expires today after 3:30 p.m. New York time.</li>
@@ -41,7 +47,10 @@ import java.util.Set;
  */
 public final class OrderEligibility {
 
-    /** Contracts per standard US equity option. Adjusted contracts are checked with their own multiplier. */
+    /**
+     * Shares per standard US equity option. The checks assume it for every contract, so adjusted
+     * contracts, whose deliverable differs, are refused rather than checked with a wrong number.
+     */
     public static final int STANDARD_MULTIPLIER = 100;
 
     /** After this time on expiration day, Alpaca stops accepting orders that open positions in that day's contracts. */
@@ -69,8 +78,18 @@ public final class OrderEligibility {
         }
     }
 
+    /** Checks with no working orders known; see the overload that takes them. */
     public static Decision check(BrokerOrderRequest order, BrokerAccount account, List<BrokerPosition> positions,
             BrokerCapabilities capabilities, MarketClock clock, Instant now) {
+        return check(order, account, positions, List.of(), capabilities, clock, now);
+    }
+
+    /**
+     * @param openOrders the account's working orders, so shares already promised to a working
+     *                   sell-to-open call order are not counted as cover twice
+     */
+    public static Decision check(BrokerOrderRequest order, BrokerAccount account, List<BrokerPosition> positions,
+            List<BrokerOrder> openOrders, BrokerCapabilities capabilities, MarketClock clock, Instant now) {
         Objects.requireNonNull(order, "order");
         Objects.requireNonNull(account, "account");
         Objects.requireNonNull(capabilities, "capabilities");
@@ -90,12 +109,13 @@ public final class OrderEligibility {
             reasons.add("Market orders for options are only accepted while the market is open");
         }
         checkExpiries(order, now, reasons);
+        List<BrokerPosition> held = positions == null ? List.of() : positions;
+        checkStandard(order, held, reasons);
 
-        Map<String, Long> held = holdings(positions);
         if (order.isMultiLeg()) {
             checkMultiLeg(order, account, reasons);
         } else {
-            checkSingleLeg(order, account, held, reasons);
+            checkSingleLeg(order, account, held, openOrders == null ? List.of() : openOrders, reasons);
         }
         checkCloses(order, held, reasons);
         checkDebit(order, account, reasons);
@@ -117,8 +137,22 @@ public final class OrderEligibility {
         }
     }
 
-    private static void checkSingleLeg(BrokerOrderRequest order, BrokerAccount account, Map<String, Long> held,
-            List<String> reasons) {
+    private static void checkStandard(BrokerOrderRequest order, List<BrokerPosition> held, List<String> reasons) {
+        for (BrokerOrderRequest.Leg leg : order.legs()) {
+            String root = leg.contract().root();
+            boolean adjustedRoot = !root.isEmpty() && Character.isDigit(root.charAt(root.length() - 1));
+            boolean adjustedPosition = held.stream().anyMatch(p -> p.isOption()
+                    && p.option().compact().equals(leg.contract().compact())
+                    && p.multiplier() != STANDARD_MULTIPLIER);
+            if (adjustedRoot || adjustedPosition) {
+                reasons.add(leg.contract().compact() + " looks like an adjusted contract; only standard "
+                        + STANDARD_MULTIPLIER + "-share contracts are supported");
+            }
+        }
+    }
+
+    private static void checkSingleLeg(BrokerOrderRequest order, BrokerAccount account, List<BrokerPosition> held,
+            List<BrokerOrder> openOrders, List<String> reasons) {
         BrokerOrderRequest.Leg leg = order.legs().get(0);
         if (leg.ratio() != 1) {
             reasons.add("A single-leg order must have a ratio of 1");
@@ -134,11 +168,16 @@ public final class OrderEligibility {
             OccSymbol contract = leg.contract();
             long contracts = (long) order.quantity();
             if (contract.right() == OptionRight.CALL) {
-                long shares = held.getOrDefault(contract.root(), 0L);
+                long shares = held.stream().filter(p -> !p.isOption() && p.symbol().equals(contract.root()))
+                        .mapToLong(BrokerPosition::quantity).sum();
+                long committed = (uncoveredShortCalls(contract.root(), held)
+                        + workingCallSales(contract.root(), openOrders)) * STANDARD_MULTIPLIER;
+                long free = Math.max(0, shares - committed);
                 long needed = contracts * STANDARD_MULTIPLIER;
-                if (shares < needed) {
+                if (free < needed) {
                     reasons.add("Selling " + contracts + " " + contract.compact() + " needs " + needed
-                            + " shares of " + contract.root() + " to cover it; " + shares + " are held");
+                            + " shares of " + contract.root() + " to cover it; " + shares + " are held and "
+                            + Math.min(shares, committed) + " of them already cover other calls");
                 }
             } else {
                 BigDecimal needed = contract.strike().multiply(BigDecimal.valueOf(contracts * STANDARD_MULTIPLIER));
@@ -159,18 +198,19 @@ public final class OrderEligibility {
         Set<String> roots = new HashSet<>();
         Set<String> contracts = new HashSet<>();
         int gcd = 0;
-        Map<OptionRight, Integer> shortOpen = new HashMap<>();
-        Map<OptionRight, Integer> longOpen = new HashMap<>();
+        Map<OptionRight, List<Lot>> shortOpen = new HashMap<>();
+        Map<OptionRight, List<Lot>> longOpen = new HashMap<>();
         for (BrokerOrderRequest.Leg leg : order.legs()) {
             roots.add(underlyingOf(leg.contract().root()));
             if (!contracts.add(leg.contract().canonical())) {
                 reasons.add(leg.contract().compact() + " appears in more than one leg");
             }
             gcd = gcd(gcd, leg.ratio());
+            Lot lot = new Lot(leg.contract().expiration(), leg.ratio());
             if (leg.opensShort()) {
-                shortOpen.merge(leg.contract().right(), leg.ratio(), Integer::sum);
+                shortOpen.computeIfAbsent(leg.contract().right(), r -> new ArrayList<>()).add(lot);
             } else if (leg.opensLong()) {
-                longOpen.merge(leg.contract().right(), leg.ratio(), Integer::sum);
+                longOpen.computeIfAbsent(leg.contract().right(), r -> new ArrayList<>()).add(lot);
             }
         }
         if (roots.size() > 1) {
@@ -179,28 +219,37 @@ public final class OrderEligibility {
         if (gcd != 1) {
             reasons.add("Leg ratios must have no common factor; divide them by " + gcd);
         }
-        for (Map.Entry<OptionRight, Integer> e : shortOpen.entrySet()) {
-            int covering = longOpen.getOrDefault(e.getKey(), 0);
-            if (covering < e.getValue()) {
-                reasons.add("Every short " + e.getKey().name().toLowerCase()
-                        + " leg must be covered by a long " + e.getKey().name().toLowerCase() + " leg in the same order");
+        for (Map.Entry<OptionRight, List<Lot>> e : shortOpen.entrySet()) {
+            if (uncovered(e.getValue(), longOpen.getOrDefault(e.getKey(), List.of())) > 0) {
+                String right = e.getKey().name().toLowerCase();
+                reasons.add("Every short " + right + " leg must be covered by a long " + right
+                        + " leg in the same order that expires no earlier");
             }
         }
     }
 
-    private static void checkCloses(BrokerOrderRequest order, Map<String, Long> held, List<String> reasons) {
+    private static void checkCloses(BrokerOrderRequest order, List<BrokerPosition> held, List<String> reasons) {
         for (BrokerOrderRequest.Leg leg : order.legs()) {
             if (leg.effect() != PositionEffect.CLOSE) {
                 continue;
             }
-            long position = held.getOrDefault(leg.contract().compact(), 0L);
+            String symbol = leg.contract().compact();
+            long position = 0;
+            long free = 0;
+            for (BrokerPosition p : held) {
+                if (p.isOption() && p.option().compact().equals(symbol)) {
+                    position += p.quantity();
+                    free += p.availableQuantity();
+                }
+            }
             long closing = (long) order.quantity() * leg.ratio();
             // Selling to close needs a long position; buying to close needs a short one.
-            long available = leg.side() == LegSide.SELL ? position : -position;
+            long available = leg.side() == LegSide.SELL ? free : -free;
             if (available < closing) {
-                reasons.add("Closing " + closing + " " + leg.contract().compact() + " needs a "
+                reasons.add("Closing " + closing + " " + symbol + " needs a "
                         + (leg.side() == LegSide.SELL ? "long" : "short") + " position of at least " + closing
-                        + "; the account holds " + position);
+                        + " not already reserved by working orders; the account holds " + position + ", of which "
+                        + free + " are free");
             }
         }
     }
@@ -224,16 +273,75 @@ public final class OrderEligibility {
         }
     }
 
-    /** Net signed holdings by broker symbol: tickers for shares, compact OCC symbols for options. */
-    private static Map<String, Long> holdings(List<BrokerPosition> positions) {
-        Map<String, Long> held = new HashMap<>();
-        if (positions != null) {
-            for (BrokerPosition p : positions) {
-                String key = p.isOption() ? p.option().compact() : p.symbol();
-                held.merge(key, p.quantity(), Long::sum);
+    /** Some contracts of one expiry, for matching short legs against long ones. */
+    record Lot(LocalDate expiry, long quantity) {
+    }
+
+    /**
+     * How many short contracts no long contract can cover, where a long covers a short only if it
+     * expires on the same day or later. Shorts are matched latest expiry first; every long that
+     * can cover a later short can also cover any earlier one, so the order of longs does not matter.
+     */
+    static long uncovered(List<Lot> shorts, List<Lot> longs) {
+        List<Lot> sortedShorts = new ArrayList<>(shorts);
+        sortedShorts.sort(Comparator.comparing(Lot::expiry).reversed());
+        List<long[]> remaining = new ArrayList<>();
+        List<LocalDate> expiries = new ArrayList<>();
+        for (Lot l : longs) {
+            remaining.add(new long[] {l.quantity()});
+            expiries.add(l.expiry());
+        }
+        long left = 0;
+        for (Lot s : sortedShorts) {
+            long need = s.quantity();
+            for (int i = 0; i < remaining.size() && need > 0; i++) {
+                if (!expiries.get(i).isBefore(s.expiry())) {
+                    long take = Math.min(need, remaining.get(i)[0]);
+                    remaining.get(i)[0] -= take;
+                    need -= take;
+                }
+            }
+            left += need;
+        }
+        return left;
+    }
+
+    /** Held short calls on {@code root} that held long calls on it do not cover, so shares must. */
+    private static long uncoveredShortCalls(String root, List<BrokerPosition> held) {
+        List<Lot> shorts = new ArrayList<>();
+        List<Lot> longs = new ArrayList<>();
+        for (BrokerPosition p : held) {
+            if (!p.isOption() || p.option().right() != OptionRight.CALL || !p.option().root().equals(root)) {
+                continue;
+            }
+            Lot lot = new Lot(p.option().expiration(), Math.abs(p.quantity()));
+            (p.quantity() < 0 ? shorts : longs).add(lot);
+        }
+        return uncovered(shorts, longs);
+    }
+
+    /** Contracts still to fill on working single-leg sell-to-open call orders on {@code root}. */
+    private static long workingCallSales(String root, List<BrokerOrder> openOrders) {
+        long contracts = 0;
+        for (BrokerOrder o : openOrders) {
+            if (!o.legs().isEmpty() || !"sell".equalsIgnoreCase(o.side()) || o.status().isTerminal()) {
+                continue;
+            }
+            // An unknown intent is counted: assuming the shares are promised is the safe side.
+            if (o.positionIntent() != null && !"sell_to_open".equalsIgnoreCase(o.positionIntent())) {
+                continue;
+            }
+            OccSymbol contract;
+            try {
+                contract = OccSymbol.parse(o.symbol());
+            } catch (RuntimeException e) {
+                continue; // not an option order
+            }
+            if (contract.right() == OptionRight.CALL && contract.root().equals(root)) {
+                contracts += Math.max(0, o.quantity() - o.filledQuantity());
             }
         }
-        return held;
+        return contracts;
     }
 
     /** Weekly and other roots that share an underlying, such as SPXW for SPX. */

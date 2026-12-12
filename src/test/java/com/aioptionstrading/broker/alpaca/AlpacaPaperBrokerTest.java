@@ -100,6 +100,19 @@ class AlpacaPaperBrokerTest {
         assertThat(call.quantity()).isEqualTo(-2);
         assertThat(call.multiplier()).isEqualTo(100);
         assertThat(http.sent.get(1).path()).isEqualTo("/v2/options/contracts/AAPL270115C00200000");
+        assertThat(shares.availableQuantity()).isEqualTo(200);
+        assertThat(call.availableQuantity()).isEqualTo(-2);
+    }
+
+    @Test
+    void keepsWhatWorkingOrdersAlreadyReserveApartFromTheTotal() {
+        http.then(AlpacaTestSupport.ok(fixture("positions.json").replace("\"qty_available\": \"-2\"",
+                "\"qty_available\": \"0\""))).thenFixture("contract-aapl-call.json");
+
+        BrokerPosition call = broker.positions().get(1);
+
+        assertThat(call.quantity()).isEqualTo(-2);
+        assertThat(call.availableQuantity()).isZero();
     }
 
     @Test
@@ -110,6 +123,8 @@ class AlpacaPaperBrokerTest {
                 new BigDecimal("6.25"), 2, List.of(new BrokerOrderRequest.Leg(
                         OccSymbol.parse("AAPL270115C00200000"), LegSide.BUY, PositionEffect.OPEN, 1))));
 
+        assertThat(order.side()).isEqualTo("buy");
+        assertThat(order.positionIntent()).isEqualTo("buy_to_open");
         assertThat(http.last().method()).isEqualTo("POST");
         assertThat(http.last().path()).isEqualTo("/v2/orders");
         JsonNode body = JSON.readTree(http.last().body());
