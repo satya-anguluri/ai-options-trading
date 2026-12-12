@@ -109,17 +109,74 @@ class UnusualWhalesStreamTest {
     }
 
     @Test
+    void typedSubscriptionsDeliverRecordsAndCountWhatCannotBeRead() {
+        stream.start();
+        List<com.aioptionstrading.marketdata.UnderlyingQuote> prices = new ArrayList<>();
+
+        stream.subscribe(StreamChannel.PRICE, "spy", prices::add);
+        sockets.get(0).receive(fixture("socket-price.json"));
+        sockets.get(0).receive("[\"price:SPY\",{\"ticker\":\"SPY\",\"time\":1726670327999}]");
+
+        assertThat(sockets.get(0).sent).contains("{\"channel\":\"price:SPY\",\"msg_type\":\"join\"}");
+        assertThat(prices).singleElement().satisfies(q -> {
+            assertThat(q.last()).isEqualByComparingTo("562.82");
+            assertThat(q.provenance().asOf()).isEqualTo(Instant.ofEpochMilli(1726670327692L));
+            assertThat(q.provenance().receivedAt()).isEqualTo(now);
+        });
+        assertThat(stream.unreadableRecords()).isEqualTo(1);
+        assertThat(received).isEmpty();
+    }
+
+    @Test
     void dropsRepeatedMessages() {
         stream.start();
         String alert = fixture("socket-flow-alert.json");
 
         sockets.get(0).receive(alert);
         sockets.get(0).receive(alert);
-        sockets.get(0).receive("[\"flow-alerts\",{\"ticker\":\"NOID\"}]");
-        sockets.get(0).receive("[\"flow-alerts\",{\"ticker\":\"NOID\"}]");
+        sockets.get(0).receive("[\"flow-alerts\",{\"ticker\":\"NOID\",\"executed_at\":1726670212748}]");
+        sockets.get(0).receive("[\"flow-alerts\",{\"ticker\":\"NOID\",\"executed_at\":1726670212748}]");
 
         assertThat(received).hasSize(2);
         assertThat(stream.duplicateMessages()).isEqualTo(2);
+    }
+
+    @Test
+    void untimedValuesThatReturnToAnEarlierValueAreStillDelivered() {
+        stream.start();
+        List<com.aioptionstrading.marketdata.ImpliedVolatilityPoint> iv = new ArrayList<>();
+        stream.subscribe(StreamChannel.INTERPOLATED_IV, "AAPL", iv::add);
+        String a = "[\"interpolated_iv:AAPL\",{\"ticker\":\"AAPL\",\"date\":\"2024-09-18\",\"days\":30,"
+                + "\"volatility\":0.299,\"implied_move_perc\":0.058}]";
+        String b = a.replace("0.299", "0.301");
+
+        sockets.get(0).receive(a);
+        now = now.plusSeconds(5);
+        sockets.get(0).receive(b);
+        now = now.plusSeconds(5);
+        sockets.get(0).receive(a);
+
+        assertThat(iv).extracting(p -> p.impliedVolatility().toPlainString()).containsExactly("0.299", "0.301", "0.299");
+        assertThat(iv).extracting(p -> p.provenance().asOf()).doesNotHaveDuplicates();
+        assertThat(stream.duplicateMessages()).isZero();
+    }
+
+    @Test
+    void aTypedListenerOnTheWholeChannelIgnoresOneTickerFrames() {
+        stream.start();
+        List<com.aioptionstrading.marketdata.OptionTrade> all = new ArrayList<>();
+        List<com.aioptionstrading.marketdata.OptionTrade> tsla = new ArrayList<>();
+        stream.subscribe(StreamChannel.OPTION_TRADES, null, all::add);
+        stream.subscribe(StreamChannel.OPTION_TRADES, "TSLA", tsla::add);
+        String perTicker = fixture("socket-option-trade.json");
+        String whole = perTicker.replace("[\"option_trades:TSLA\"", "[\"option_trades\"");
+
+        sockets.get(0).receive(whole);
+        sockets.get(0).receive(perTicker);
+
+        assertThat(all).hasSize(1);
+        assertThat(tsla).hasSize(1);
+        assertThat(stream.unreadableRecords()).isZero();
     }
 
     @Test
