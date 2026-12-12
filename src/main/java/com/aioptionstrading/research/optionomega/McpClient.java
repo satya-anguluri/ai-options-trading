@@ -1,0 +1,204 @@
+package com.aioptionstrading.research.optionomega;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.io.IOException;
+import java.net.URI;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicLong;
+
+/**
+ * A small client for an MCP server over streamable HTTP: initialize, list tools and call a tool.
+ * Replies may come as JSON or as a server-sent event stream. The bearer token is only ever put in
+ * the Authorization header and is never logged or put in an error.
+ */
+public class McpClient {
+
+    public static final String PROTOCOL_VERSION = "2025-06-18";
+
+    private final URI endpoint;
+    private final String token;
+    private final Duration timeout;
+    private final McpTransport transport;
+    private final ObjectMapper json;
+    private final AtomicLong ids = new AtomicLong();
+    private volatile String sessionId;
+
+    public McpClient(URI endpoint, String token, Duration timeout, McpTransport transport, ObjectMapper json) {
+        this.endpoint = endpoint;
+        this.token = token;
+        this.timeout = timeout;
+        this.transport = transport;
+        this.json = json;
+    }
+
+    /** A tool as the server lists it, with its input schema as given. */
+    public record Tool(String name, String description, JsonNode inputSchema) {
+
+        /** Property names the schema marks as required. */
+        public List<String> required() {
+            List<String> names = new ArrayList<>();
+            if (inputSchema != null && inputSchema.path("required").isArray()) {
+                inputSchema.path("required").forEach(n -> names.add(n.asText()));
+            }
+            return names;
+        }
+    }
+
+    /** What a tool call returned. */
+    public record ToolResult(boolean isError, String text, JsonNode structured) {
+    }
+
+    public synchronized void initialize() {
+        if (sessionId != null) {
+            return;
+        }
+        ObjectNode params = json.createObjectNode();
+        params.put("protocolVersion", PROTOCOL_VERSION);
+        params.putObject("capabilities");
+        params.putObject("clientInfo").put("name", "ai-options-trading").put("version", "0.1");
+        Reply reply = send("initialize", params, null);
+        sessionId = reply.sessionId == null ? "" : reply.sessionId;
+        notifyInitialized();
+    }
+
+    public List<Tool> listTools() {
+        initialize();
+        List<Tool> tools = new ArrayList<>();
+        String cursor = null;
+        do {
+            ObjectNode params = json.createObjectNode();
+            if (cursor != null) {
+                params.put("cursor", cursor);
+            }
+            JsonNode result = send("tools/list", params, null).result;
+            result.path("tools").forEach(t -> tools.add(
+                    new Tool(t.path("name").asText(), t.path("description").asText(""), t.get("inputSchema"))));
+            cursor = result.hasNonNull("nextCursor") ? result.get("nextCursor").asText() : null;
+        } while (cursor != null && tools.size() < 10_000);
+        return tools;
+    }
+
+    /** Calls a tool. {@code reference} goes into the request's metadata so the provider can trace it. */
+    public ToolResult callTool(String name, Map<String, Object> arguments, String reference) {
+        initialize();
+        ObjectNode params = json.createObjectNode();
+        params.put("name", name);
+        params.set("arguments", json.valueToTree(arguments));
+        if (reference != null) {
+            params.putObject("_meta").put("requestReference", reference);
+        }
+        JsonNode result = send("tools/call", params, reference).result;
+        StringBuilder text = new StringBuilder();
+        result.path("content").forEach(c -> {
+            if ("text".equals(c.path("type").asText())) {
+                if (!text.isEmpty()) {
+                    text.append('\n');
+                }
+                text.append(c.path("text").asText());
+            }
+        });
+        return new ToolResult(result.path("isError").asBoolean(false), text.toString(), result.get("structuredContent"));
+    }
+
+    private void notifyInitialized() {
+        ObjectNode message = json.createObjectNode();
+        message.put("jsonrpc", "2.0");
+        message.put("method", "notifications/initialized");
+        McpTransport.Response response = post(message.toString());
+        if (response.status() >= 300) {
+            throw new McpException("MCP server refused the initialized notification with HTTP " + response.status(),
+                    true);
+        }
+    }
+
+    private record Reply(JsonNode result, String sessionId) {
+    }
+
+    private Reply send(String method, JsonNode params, String reference) {
+        long id = ids.incrementAndGet();
+        ObjectNode message = json.createObjectNode();
+        message.put("jsonrpc", "2.0");
+        message.put("id", reference == null ? String.valueOf(id) : reference);
+        message.put("method", method);
+        message.set("params", params);
+        McpTransport.Response response = post(message.toString());
+        if (response.status() == 401 || response.status() == 403) {
+            throw new McpException("MCP server rejected the credentials (HTTP " + response.status() + ")", true);
+        }
+        if (response.status() == 404 && sessionId != null && !sessionId.isEmpty()) {
+            sessionId = null;
+            throw new McpException("MCP session expired; it will be renewed on the next request", true);
+        }
+        if (response.status() == 429) {
+            throw new McpException("MCP server is rate limiting requests", true);
+        }
+        if (response.status() >= 300) {
+            throw new McpException("MCP server answered " + method + " with HTTP " + response.status(), true);
+        }
+        JsonNode body = parse(response);
+        if (body.has("error")) {
+            throw new McpException("MCP " + method + " failed: " + body.path("error").path("message").asText("error"),
+                    false);
+        }
+        if (!body.has("result")) {
+            throw new McpException("MCP " + method + " returned no result", false);
+        }
+        return new Reply(body.get("result"), response.header("Mcp-Session-Id"));
+    }
+
+    private McpTransport.Response post(String body) {
+        Map<String, String> headers = new LinkedHashMap<>();
+        headers.put("Content-Type", "application/json");
+        headers.put("Accept", "application/json, text/event-stream");
+        headers.put("MCP-Protocol-Version", PROTOCOL_VERSION);
+        if (token != null && !token.isBlank()) {
+            headers.put("Authorization", "Bearer " + token);
+        }
+        if (sessionId != null && !sessionId.isEmpty()) {
+            headers.put("Mcp-Session-Id", sessionId);
+        }
+        try {
+            return transport.post(endpoint, headers, body, timeout);
+        } catch (IOException e) {
+            throw new McpException("MCP server could not be reached: " + e.getClass().getSimpleName(), e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new McpException("Interrupted while waiting for the MCP server", e);
+        }
+    }
+
+    private JsonNode parse(McpTransport.Response response) {
+        String contentType = response.header("Content-Type");
+        String body = response.body();
+        try {
+            if (contentType != null && contentType.startsWith("text/event-stream")) {
+                JsonNode last = null;
+                StringBuilder data = new StringBuilder();
+                for (String line : (body + "\n\n").split("\\r?\\n", -1)) {
+                    if (line.startsWith("data:")) {
+                        data.append(line.substring(5).strip());
+                    } else if (line.isEmpty() && !data.isEmpty()) {
+                        JsonNode event = json.readTree(data.toString());
+                        data.setLength(0);
+                        if (event.has("result") || event.has("error")) {
+                            last = event;
+                        }
+                    }
+                }
+                if (last == null) {
+                    throw new McpException("MCP event stream held no reply", false);
+                }
+                return last;
+            }
+            return json.readTree(body);
+        } catch (IOException e) {
+            throw new McpException("MCP reply could not be read", false);
+        }
+    }
+}

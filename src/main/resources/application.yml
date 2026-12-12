@@ -84,3 +84,14 @@ integrations:
     monthly-request-budget: ${UW_MONTHLY_REQUEST_BUDGET:}
     stream:
       enabled: ${UW_STREAM_ENABLED:false}
+
+# Option Omega research over MCP. Off unless OPTION_OMEGA_ENABLED=true. The token only ever comes
+# from OPTION_OMEGA_MCP_TOKEN. Set the backtest tool and verified strategies only after listing the
+# server's tools yourself; see docs/option-omega.md.
+  option-omega:
+    enabled: ${OPTION_OMEGA_ENABLED:false}
+    mcp-url: ${OPTION_OMEGA_MCP_URL:}
+    token: ${OPTION_OMEGA_MCP_TOKEN:}
+    backtest-tool: ${OPTION_OMEGA_BACKTEST_TOOL:}
+    verified-strategies: ${OPTION_OMEGA_VERIFIED_STRATEGIES:}
+    monthly-call-budget: ${OPTION_OMEGA_MONTHLY_CALL_BUDGET:}
