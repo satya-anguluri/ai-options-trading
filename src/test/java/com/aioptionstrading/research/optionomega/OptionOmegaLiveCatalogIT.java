@@ -13,7 +13,8 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
  * Optional check against your own Option Omega MCP server. Skipped unless you run it with
  * {@code OPTION_OMEGA_LIVE_CHECK=true}, {@code OPTION_OMEGA_MCP_URL} and {@code OPTION_OMEGA_MCP_TOKEN};
  * it never runs in CI. It only lists tools, runs no backtest, and prints each tool's name and
- * required arguments without printing the token.
+ * required arguments without printing the token. The address must be https: {@link McpClient} refuses
+ * anything else before the token is sent.
  *
  * <pre>
  * OPTION_OMEGA_LIVE_CHECK=true OPTION_OMEGA_MCP_URL=... OPTION_OMEGA_MCP_TOKEN=... \

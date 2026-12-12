@@ -33,7 +33,14 @@ public class McpClient {
     private final AtomicLong ids = new AtomicLong();
     private volatile String sessionId;
 
+    /**
+     * The token travels on every request, so the client refuses any address that is not https, whoever
+     * builds it (the adapter, a live check or a test).
+     */
     public McpClient(URI endpoint, String token, Duration timeout, McpTransport transport, ObjectMapper json) {
+        if (endpoint == null || !"https".equalsIgnoreCase(endpoint.getScheme())) {
+            throw new IllegalArgumentException("The Option Omega MCP address must be an https address");
+        }
         this.endpoint = endpoint;
         this.token = token;
         this.timeout = timeout;

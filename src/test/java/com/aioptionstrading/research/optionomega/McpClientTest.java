@@ -17,6 +17,16 @@ class McpClientTest {
             Duration.ofSeconds(5), server, new ObjectMapper());
 
     @Test
+    void refusesAnAddressThatIsNotHttpsSoTheTokenIsNeverSentInPlainText() {
+        assertThatThrownBy(() -> new McpClient(URI.create("http://mcp.example.test/mcp"), FakeMcpServer.TOKEN,
+                Duration.ofSeconds(5), server, new ObjectMapper()))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("https");
+        assertThatThrownBy(() -> new McpClient(null, FakeMcpServer.TOKEN, Duration.ofSeconds(5), server,
+                new ObjectMapper())).isInstanceOf(IllegalArgumentException.class);
+        assertThat(server.received).isEmpty();
+    }
+
+    @Test
     void initializesOnceAndReusesTheSession() {
         server.toolsJson = "[" + FakeMcpServer.backtestTool("[]") + "]";
 
