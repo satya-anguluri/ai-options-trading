@@ -8,5 +8,8 @@ container_image       = "123456789012.dkr.ecr.us-east-1.amazonaws.com/ai-options
 # Optional: a Secrets Manager secret you created yourself with paper brokerage keys.
 # paper_broker_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:aot-paper-dev/paper-broker-AbCdEf"
 
+# Optional: a secret holding the SHA-256 of the first admin API token (see docs/security.md).
+# api_bootstrap_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:aot-paper-dev/api-bootstrap-AbCdEf"
+
 # Optional: alarm notifications by email.
 # alarm_email = "you@example.com"

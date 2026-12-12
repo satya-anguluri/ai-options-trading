@@ -27,7 +27,8 @@ import org.springframework.context.SmartLifecycle;
  * <ul>
  *   <li>Joins every subscribed channel on connect, and again after each reconnect.</li>
  *   <li>Reconnects with exponential backoff up to a cap until {@link #stop()} is called.</li>
- *   <li>Drops repeated messages, by their {@code id} where the channel has one.</li>
+ *   <li>Drops repeated messages, by their {@code id} where the channel has one, otherwise by
+ *       their content when they carry their own time. Untimed messages are always delivered.</li>
  *   <li>The provider does not resend messages missed while disconnected, so each reconnect is
  *       reported as a {@link Gap} for callers to backfill over REST.</li>
  *   <li>Marks the provider degraded while disconnected. The token travels in the connection URL,
@@ -60,6 +61,7 @@ public class UnusualWhalesStream implements SmartLifecycle {
     private StringBuilder partial = new StringBuilder();
     private long malformedMessages;
     private long duplicateMessages;
+    private long unreadableRecords;
 
     public UnusualWhalesStream(UnusualWhalesProperties properties, UwSocket.Connector connector, ProviderHealth health,
             ObjectMapper json, Clock clock, Scheduler scheduler) {
@@ -94,6 +96,29 @@ public class UnusualWhalesStream implements SmartLifecycle {
         if (isNew && socket != null) {
             join(socket, channel);
         }
+    }
+
+    /**
+     * Receives a channel's messages as records, such as {@link StreamChannel#PRICE} for one ticker.
+     * Messages missing required fields are counted in {@link #unreadableRecords()} and skipped.
+     *
+     * @param ticker one ticker, or null for the whole channel
+     */
+    public <T> void subscribe(StreamChannel<T> channel, String ticker, Consumer<T> listener) {
+        String joined = channel.forTicker(ticker);
+        subscribe(joined, message -> {
+            if (!joined.equals(message.channel())) {
+                // A whole-channel listener also sees one-ticker frames, which may repeat what the
+                // whole channel already sent under its own name.
+                return;
+            }
+            T value = channel.read(message);
+            if (value == null) {
+                countUnreadableRecord(message.channel());
+            } else {
+                listener.accept(value);
+            }
+        });
     }
 
     /** Called after a reconnect with the window in which messages may have been missed. */
@@ -146,6 +171,11 @@ public class UnusualWhalesStream implements SmartLifecycle {
 
     public synchronized long duplicateMessages() {
         return duplicateMessages;
+    }
+
+    /** Messages a typed subscription received but could not turn into a record. */
+    public synchronized long unreadableRecords() {
+        return unreadableRecords;
     }
 
     private void connect() {
@@ -270,19 +300,22 @@ public class UnusualWhalesStream implements SmartLifecycle {
             }
             return;
         }
-        String id = payload.hasNonNull("id") ? channel + "|" + payload.get("id").asText() : channel + "#" + message.hashCode() + ":" + message.length();
+        Instant eventTime = eventTime(payload);
+        String id = dedupeKey(channel, payload, message, eventTime);
         List<Consumer<Message>> listeners;
         synchronized (this) {
-            if (recentIds.containsKey(id)) {
-                duplicateMessages++;
-                return;
+            if (id != null) {
+                if (recentIds.containsKey(id)) {
+                    duplicateMessages++;
+                    return;
+                }
+                recentIds.put(id, Boolean.TRUE);
             }
-            recentIds.put(id, Boolean.TRUE);
             listeners = listenersFor(channel);
         }
         Instant now = clock.instant();
         Message delivered = new Message(channel, payload,
-                new DataProvenance(UnusualWhalesClient.PROVIDER, "socket:" + channel, eventTime(payload), now));
+                new DataProvenance(UnusualWhalesClient.PROVIDER, "socket:" + channel, eventTime, now));
         for (Consumer<Message> listener : listeners) {
             safely(() -> listener.accept(delivered));
         }
@@ -298,14 +331,34 @@ public class UnusualWhalesStream implements SmartLifecycle {
         return out;
     }
 
+    /**
+     * The provider's id where the message has one. Otherwise the whole frame, but only when it
+     * carries its own time: a frame without one, such as interpolated IV, can legitimately repeat
+     * an earlier value, so it is never dropped as a duplicate.
+     */
+    private static String dedupeKey(String channel, JsonNode payload, String message, Instant eventTime) {
+        if (payload.hasNonNull("id")) {
+            return channel + "|" + payload.get("id").asText();
+        }
+        return eventTime == null ? null : channel + "#" + message.hashCode() + ":" + message.length();
+    }
+
     private static Instant eventTime(JsonNode payload) {
-        for (String field : List.of("executed_at", "timestamp", "tape_time", "created_at", "end_time")) {
+        for (String field : List.of("executed_at", "timestamp", "time", "tape_time", "created_at", "end_time")) {
             Instant at = UwJson.instant(payload, field);
             if (at != null) {
                 return at;
             }
         }
         return null;
+    }
+
+    private synchronized void countUnreadableRecord(String channel) {
+        unreadableRecords++;
+        if (unreadableRecords == 1 || unreadableRecords % 1000 == 0) {
+            log.warn("Skipped {} Unusual Whales stream messages missing required fields, latest on {}",
+                    unreadableRecords, channel);
+        }
     }
 
     private synchronized void countMalformed() {

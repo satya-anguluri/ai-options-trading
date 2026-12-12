@@ -1,0 +1,64 @@
+[
+  {
+    "id": "20261211000000000::n1",
+    "activity_type": "DIV",
+    "date": "2026-12-11",
+    "net_amount": "48.00",
+    "symbol": "AAPL",
+    "qty": "200",
+    "per_share_amount": "0.24",
+    "description": "Cash dividend",
+    "status": "executed"
+  },
+  {
+    "id": "20261211000000000::n2",
+    "activity_type": "OPASN",
+    "date": "2026-12-11",
+    "net_amount": "0",
+    "symbol": "AAPL261211C00190000",
+    "qty": "2",
+    "description": "Option Assignment",
+    "status": "executed"
+  },
+  {
+    "id": "20261211000000000::n3",
+    "activity_type": "OPTRD",
+    "date": "2026-12-11",
+    "net_amount": "38000",
+    "symbol": "AAPL",
+    "qty": "-200",
+    "price": "190",
+    "description": "Option Trade",
+    "status": "executed"
+  },
+  {
+    "id": "20261211000000000::n4",
+    "activity_type": "OPEXP",
+    "date": "2026-12-11",
+    "net_amount": "0",
+    "symbol": "AAPL261211P00170000",
+    "qty": "-1",
+    "description": "Option Expiry",
+    "status": "executed"
+  },
+  {
+    "id": "20261211000000000::n5",
+    "activity_type": "OPXRC",
+    "date": "2026-12-11",
+    "net_amount": "0",
+    "symbol": "SPY261211C00580000",
+    "qty": "-1",
+    "description": "Option Exercise",
+    "status": "executed"
+  },
+  {
+    "id": "20261211000000000::n6",
+    "activity_type": "OPEXC",
+    "date": "2026-12-11T21:00:00Z",
+    "net_amount": "0",
+    "symbol": "SPY261211C00585000",
+    "qty": "-1",
+    "description": "Option Exercise",
+    "status": "executed"
+  }
+]

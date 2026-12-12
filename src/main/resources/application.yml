@@ -84,10 +84,9 @@ integrations:
     monthly-request-budget: ${UW_MONTHLY_REQUEST_BUDGET:}
     stream:
       enabled: ${UW_STREAM_ENABLED:false}
-
-# Option Omega research over MCP. Off unless OPTION_OMEGA_ENABLED=true. The token only ever comes
-# from OPTION_OMEGA_MCP_TOKEN. Set the backtest tool and verified strategies only after listing the
-# server's tools yourself; see docs/option-omega.md.
+  # Option Omega research over MCP. Off unless OPTION_OMEGA_ENABLED=true. The token only ever comes
+  # from OPTION_OMEGA_MCP_TOKEN. Set the backtest tool and verified strategies only after listing the
+  # server's tools yourself; see docs/option-omega.md.
   option-omega:
     enabled: ${OPTION_OMEGA_ENABLED:false}
     mcp-url: ${OPTION_OMEGA_MCP_URL:}
@@ -95,3 +94,25 @@ integrations:
     backtest-tool: ${OPTION_OMEGA_BACKTEST_TOOL:}
     verified-strategies: ${OPTION_OMEGA_VERIFIED_STRATEGIES:}
     monthly-call-budget: ${OPTION_OMEGA_MONTHLY_CALL_BUDGET:}
+  # Alpaca paper brokerage. Off unless ALPACA_ENABLED=true. It only ever talks to
+  # https://paper-api.alpaca.markets with the TRADING_PAPER_BROKER_KEY_ID and
+  # TRADING_PAPER_BROKER_SECRET keys, and refuses to start in a LIVE runtime.
+  alpaca:
+    enabled: ${ALPACA_ENABLED:false}
+
+# API access. Every API call needs a bearer token. To create the first admin, set this to the
+# SHA-256 (hex) of a token you generated; the token itself never goes in config. See docs/security.md.
+security:
+  bootstrap-admin-token-sha256: ${SECURITY_BOOTSTRAP_ADMIN_TOKEN_SHA256:}
+
+# Governance review (Capstead). Until a verified Capstead adapter exists, a stub stands in and says
+# so. GOVERNANCE_REQUIRED=true makes new risk wait for approval; it is always on while live trading
+# is enabled, and a stub approval never counts then. See docs/audit-and-governance.md.
+governance:
+  required: ${GOVERNANCE_REQUIRED:false}
+  stub-mode: ${GOVERNANCE_STUB_MODE:UNAVAILABLE}
+
+# Market intelligence (INT-005). Needs Unusual Whales. See docs/market-intelligence.md.
+intelligence:
+  pool-size: ${INTELLIGENCE_POOL_SIZE:40}
+  schedule-enabled: ${INTELLIGENCE_SCHEDULE_ENABLED:false}

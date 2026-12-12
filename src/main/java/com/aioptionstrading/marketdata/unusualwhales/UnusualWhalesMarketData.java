@@ -25,6 +25,7 @@ import com.aioptionstrading.marketdata.ImpliedVolatilityPoint;
 import com.aioptionstrading.marketdata.MarketTidePoint;
 import com.aioptionstrading.marketdata.NewsHeadline;
 import com.aioptionstrading.marketdata.OptionContractSnapshot;
+import com.aioptionstrading.marketdata.SessionClose;
 import com.aioptionstrading.marketdata.StrikeExposure;
 import com.aioptionstrading.marketdata.UnderlyingQuote;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -77,6 +78,26 @@ public class UnusualWhalesMarketData {
         return new UnderlyingQuote(symbol, decimal(row, "close"), decimal(row, "open"), decimal(row, "high"),
                 decimal(row, "low"), decimal(row, "prev_close"), whole(row, "total_volume"),
                 text(row, "market_time"), provenance(path, instant(row, "tape_time")));
+    }
+
+    /**
+     * The regular-session close for one trading date, from the daily candle whose session is
+     * {@code r}. Returns {@code null} when the provider has no regular-session candle for that date,
+     * for example on a holiday or before the session has closed.
+     */
+    public SessionClose regularSessionClose(String ticker, LocalDate tradingDate) {
+        String symbol = UnusualWhalesClient.ticker(ticker);
+        String path = "/api/stock/" + symbol + "/ohlc/1d";
+        Map<String, Object> query = new LinkedHashMap<>();
+        query.put("end_date", tradingDate.toString());
+        query.put("timeframe", "5D");
+        for (JsonNode row : rows(client.getData(path, query))) {
+            if (tradingDate.equals(date(row, "date")) && "r".equals(text(row, "market_time"))) {
+                return new SessionClose(symbol, tradingDate, decimal(row, "close"),
+                        provenance(path, endOfDay(tradingDate)));
+            }
+        }
+        return null;
     }
 
     /**
@@ -355,6 +376,12 @@ public class UnusualWhalesMarketData {
 
     /** Builds a flow alert from a REST row or a stream message; returns null if the contract is unreadable. */
     FlowAlert flowAlert(JsonNode row, String source, boolean streamed) {
+        return flowAlert(row, streamed, at -> provenance(source, at));
+    }
+
+    /** The same, dated by {@code provenance} from the alert's own time. */
+    static FlowAlert flowAlert(JsonNode row, boolean streamed,
+            java.util.function.Function<Instant, DataProvenance> provenance) {
         OccSymbol contract = occ(text(row, "option_chain"));
         if (contract == null) {
             return null;
@@ -369,7 +396,7 @@ public class UnusualWhalesMarketData {
         return new FlowAlert(key, text(row, "ticker"), contract, rule, decimal(row, "total_premium"),
                 decimal(row, "total_ask_side_prem"), decimal(row, "total_bid_side_prem"), whole(row, "total_size"),
                 whole(row, "volume"), whole(row, "open_interest"), decimal(row, "underlying_price"),
-                flag(row, "has_sweep"), provenance(source, at));
+                flag(row, "has_sweep"), provenance.apply(at));
     }
 
     /** Market-wide net premium by interval for a trading date (today when null). */
@@ -445,7 +472,7 @@ public class UnusualWhalesMarketData {
         return data.isArray() ? data : List.of();
     }
 
-    private static OccSymbol occ(String symbol) {
+    static OccSymbol occ(String symbol) {
         if (symbol == null) {
             return null;
         }
@@ -457,7 +484,7 @@ public class UnusualWhalesMarketData {
     }
 
     /** Daily values are true as of the close; 4 p.m. New York is an upper bound. */
-    private static Instant endOfDay(LocalDate tradingDate) {
+    static Instant endOfDay(LocalDate tradingDate) {
         return tradingDate == null ? null
                 : tradingDate.atTime(16, 0).atZone(com.aioptionstrading.common.MarketTime.ZONE).toInstant();
     }

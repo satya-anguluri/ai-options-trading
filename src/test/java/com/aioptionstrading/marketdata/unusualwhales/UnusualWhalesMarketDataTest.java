@@ -17,6 +17,7 @@ import com.aioptionstrading.marketdata.MarketTidePoint;
 import com.aioptionstrading.marketdata.NewsHeadline;
 import com.aioptionstrading.marketdata.OptionContractSnapshot;
 import com.aioptionstrading.marketdata.ProviderHealth;
+import com.aioptionstrading.marketdata.SessionClose;
 import com.aioptionstrading.marketdata.UnderlyingQuote;
 import com.aioptionstrading.marketdata.unusualwhales.UwTestSupport.FakeTransport;
 import com.aioptionstrading.marketdata.unusualwhales.UwTestSupport.RecordingSleeper;
@@ -138,6 +139,33 @@ class UnusualWhalesMarketDataTest {
         assertThat(alert.rule()).isEqualTo("RepeatedHitsDescendingFill");
         assertThat(alert.premium()).isEqualByComparingTo("36466");
         assertThat(alert.provenance().asOf()).isEqualTo(Instant.ofEpochMilli(1726670212748L));
+    }
+
+    @Test
+    void theRegularSessionCloseComesFromThatDaysRegularCandleOnly() {
+        transport.then(ok("""
+                {"data":[
+                 {"date":"2023-09-07","market_time":"r","open":"55","high":"57","low":"54","close":"56.10"},
+                 {"date":"2023-09-08","market_time":"pr","open":"56","high":"56.5","low":"55.8","close":"56.20"},
+                 {"date":"2023-09-08","market_time":"r","open":"56.2","high":"58","low":"56","close":"57.31"},
+                 {"date":"2023-09-08","market_time":"po","open":"57.3","high":"57.4","low":"55","close":"55.02"}]}
+                """));
+
+        SessionClose close = marketData().regularSessionClose("aapl", LocalDate.of(2023, 9, 8));
+
+        assertThat(transport.uris.get(0).getPath()).isEqualTo("/api/stock/AAPL/ohlc/1d");
+        assertThat(transport.uris.get(0).getQuery()).contains("end_date=2023-09-08");
+        assertThat(close.close()).isEqualByComparingTo("57.31");
+        assertThat(close.tradingDate()).isEqualTo(LocalDate.of(2023, 9, 8));
+        assertThat(close.provenance().asOf()).isEqualTo(Instant.parse("2023-09-08T20:00:00Z"));
+    }
+
+    @Test
+    void noRegularCandleForTheDayMeansNoClose() {
+        transport.then(ok("""
+                {"data":[{"date":"2023-09-07","market_time":"r","close":"56.10"},
+                 {"date":"2023-09-08","market_time":"po","close":"55.02"}]}"""));
+        assertThat(marketData().regularSessionClose("AAPL", LocalDate.of(2023, 9, 8))).isNull();
     }
 
     @Test
