@@ -27,6 +27,59 @@ class McpClientTest {
     }
 
     @Test
+    void aRejectedTokenIsReplacedOnceAndTheRequestSentAgain() {
+        server.toolsJson = "[" + FakeMcpServer.backtestTool("[]") + "]";
+        java.util.List<String> rejected = new java.util.ArrayList<>();
+        AccessTokenSource tokens = new AccessTokenSource() {
+            String current = "stale-token";
+
+            @Override
+            public String accessToken() {
+                return current;
+            }
+
+            @Override
+            public boolean rejected(String token) {
+                rejected.add(token);
+                current = FakeMcpServer.TOKEN;
+                return true;
+            }
+        };
+        McpTransport refusesStale = (uri, h, body, timeout) -> "Bearer stale-token".equals(h.get("Authorization"))
+                ? new McpTransport.Response(401, Map.of(), "") : server.post(uri, h, body, timeout);
+        McpClient signedIn = new McpClient(URI.create("https://mcp.example.test/mcp"), tokens, Duration.ofSeconds(5),
+                refusesStale, new ObjectMapper());
+
+        assertThat(signedIn.listTools()).hasSize(1);
+        assertThat(rejected).containsExactly("stale-token");
+    }
+
+    @Test
+    void aTokenRejectedAgainAfterReplacingIsReportedNotRetriedForEver() {
+        int[] posts = {0};
+        McpTransport alwaysRefuses = (uri, h, body, timeout) -> {
+            posts[0]++;
+            return new McpTransport.Response(401, Map.of(), "");
+        };
+        AccessTokenSource tokens = new AccessTokenSource() {
+            @Override
+            public String accessToken() {
+                return "t" + posts[0];
+            }
+
+            @Override
+            public boolean rejected(String token) {
+                return true;
+            }
+        };
+        McpClient signedIn = new McpClient(URI.create("https://mcp.example.test/mcp"), tokens, Duration.ofSeconds(5),
+                alwaysRefuses, new ObjectMapper());
+
+        assertThatThrownBy(signedIn::listTools).isInstanceOf(McpException.class).hasMessageContaining("401");
+        assertThat(posts[0]).isEqualTo(2);
+    }
+
+    @Test
     void initializesOnceAndReusesTheSession() {
         server.toolsJson = "[" + FakeMcpServer.backtestTool("[]") + "]";
 

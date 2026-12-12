@@ -63,6 +63,14 @@ public class OptionOmegaProvider implements ResearchProvider {
         return NAME;
     }
 
+    /**
+     * The server's tools as it lists them, for an admin choosing the backtest tool. Runs nothing.
+     * Empty while Option Omega is off.
+     */
+    public java.util.List<McpClient.Tool> listTools() {
+        return client == null ? java.util.List.of() : client.listTools();
+    }
+
     @Override
     public ResearchCapabilities discover() {
         return current().capabilities();

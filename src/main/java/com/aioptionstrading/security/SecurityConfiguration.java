@@ -16,7 +16,8 @@ import org.springframework.security.web.authentication.AnonymousAuthenticationFi
 /**
  * Every API call needs a bearer token, and anything not listed here is denied. Account routes are
  * scoped to the accounts a principal was granted; only admins open accounts and manage access.
- * Health probes stay open for the load balancer.
+ * Health probes stay open for the load balancer, and the Option Omega sign-in callback is open
+ * because the browser returning from Option Omega carries no API token.
  */
 @Configuration(proxyBeanMethods = false)
 public class SecurityConfiguration {
@@ -40,6 +41,9 @@ public class SecurityConfiguration {
                         .requestMatchers("/actuator/health", "/actuator/health/**").permitAll()
                         .requestMatchers("/actuator/**").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.GET, ApiV1.BASE + "/system").authenticated()
+                        // Option Omega sends the browser back here with no API token; the single-use
+                        // sign-in state is what is checked.
+                        .requestMatchers(HttpMethod.GET, ApiV1.BASE + "/option-omega/callback").permitAll()
                         .requestMatchers(ApiV1.BASE + "/admin/**").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.POST, accounts).hasRole("ADMIN")
                         .requestMatchers(accounts + "/{accountId}", accounts + "/{accountId}/**")

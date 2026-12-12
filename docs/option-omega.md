@@ -57,22 +57,49 @@ tool's structured output, or from its text when that is JSON, under common names
 
 ## Setup
 
+Option Omega's MCP server (`https://mcp.optionomega.com/mcp`, per its MCP guide) has no API key:
+you sign in in a browser and approve the connection. The app does the same, following the MCP
+authorization spec (2025-06-18): it reads the server's protected resource metadata (RFC 9728) and
+its authorization server's metadata (RFC 8414), registers itself (RFC 7591) unless given a client
+id, and uses the authorization code flow with PKCE (S256) and a resource indicator (RFC 8707).
+
 | Variable | Meaning |
 | --- | --- |
 | `OPTION_OMEGA_ENABLED` | `true` to connect; off by default |
-| `OPTION_OMEGA_MCP_URL` | the MCP endpoint, https only |
-| `OPTION_OMEGA_MCP_TOKEN` | access token; only ever read from the environment or a secret mapped to it |
+| `OPTION_OMEGA_MCP_URL` | the MCP endpoint, https only; defaults to `https://mcp.optionomega.com/mcp` |
+| `OPTION_OMEGA_OAUTH_REDIRECT_URI` | this app's callback: `https://<your host>/api/v1/option-omega/callback` (plain http only on localhost) |
+| `OPTION_OMEGA_TOKEN_KEY` | base64 of 32 random bytes (`openssl rand -base64 32`); the stored sign-in is encrypted with it |
+| `OPTION_OMEGA_OAUTH_CLIENT_ID` | only if Option Omega gives you a client id instead of letting apps register |
+| `OPTION_OMEGA_OAUTH_SCOPE` | only if Option Omega asks for scopes |
+| `OPTION_OMEGA_MCP_TOKEN` | a fixed token, for an MCP server that issues one; when set, no browser sign-in is used |
 | `OPTION_OMEGA_BACKTEST_TOOL` | tool name, as listed by the server |
 | `OPTION_OMEGA_VERIFIED_STRATEGIES` | comma separated `StrategyKind` names you have checked |
 | `OPTION_OMEGA_MONTHLY_CALL_BUDGET` | most tool calls per month, empty for no local cap |
 
-Enabling without an https URL or a token stops startup with a message naming the variable. Calls
-time out after 120 seconds by default (`integrations.option-omega.request-timeout`).
+Enabling without an https URL, or without either a callback address and key or a fixed token, stops
+startup with a message naming the variable. Calls time out after 120 seconds by default
+(`integrations.option-omega.request-timeout`).
+
+### Signing in
+
+1. As an admin, `POST /api/v1/admin/option-omega/sign-in`. The reply holds `authorizationUrl`.
+2. Open that address in a browser where you are signed in to Option Omega, and approve.
+3. Option Omega sends the browser to the callback, which answers "Option Omega is connected".
+   `GET /api/v1/admin/option-omega/sign-in` shows who signed in and when; `DELETE` signs out.
+
+A sign-in link works once and for ten minutes, and must finish on the instance that started it.
+The callback is the only route open without an API token; it trusts nothing but that single-use
+state. The refresh token (and any client secret) is stored only encrypted, in `oauth_sign_ins`
+(migration V12); access tokens stay in memory, are refreshed a minute before they run out, and are
+replaced once when the server turns one down. A rotated refresh token replaces the stored one. When
+the refresh token stops working, calls fail with "sign in again" and nothing else is tried.
+Changing `OPTION_OMEGA_TOKEN_KEY` makes the stored sign-in unreadable, so sign in again after.
 
 ### Verifying capabilities
 
-1. List the tools with the opt-in check, which runs no backtest:
-   `OPTION_OMEGA_LIVE_CHECK=true OPTION_OMEGA_MCP_URL=... OPTION_OMEGA_MCP_TOKEN=... mvn -B verify -Dit.test=OptionOmegaLiveCatalogIT`
+1. After signing in, `GET /api/v1/admin/option-omega/tools` lists the tools and their required
+   arguments. It runs no backtest. (For a fixed-token server the opt-in check also works:
+   `OPTION_OMEGA_LIVE_CHECK=true OPTION_OMEGA_MCP_URL=... OPTION_OMEGA_MCP_TOKEN=... mvn -B verify -Dit.test=OptionOmegaLiveCatalogIT`.)
 2. Pick the backtest tool and set `OPTION_OMEGA_BACKTEST_TOOL`; map argument names if they differ.
 3. Run one small backtest per strategy family, compare it with the same test in Option Omega's own
    site, and only then add that family to `OPTION_OMEGA_VERIFIED_STRATEGIES`. Record the coverage
@@ -86,5 +113,12 @@ at 60,000 characters per run and marked when cut.
 
 ## Not yet confirmed
 
-Whether Option Omega offers an MCP server, and its tool names and argument shapes, have not been
-verified here: no account or endpoint was available. Every test uses an in-memory fake server.
+Option Omega documents an MCP server with browser sign-in. Its sign-in metadata has not been checked
+against the real server here: it could not be reached from where this was built. Its tool list, seen
+through a connected Claude client, shows the backtest is asynchronous: `run_backtest` takes one
+`parameters` object (underlying, `rangeStart`, `rangeEnd`, `legs`, `exitConditions`, `startingFunds`
+and more) and returns a `runId`; `get_backtest_status` is polled until `complete`, then
+`get_backtest_results` gives the metrics. The provider in this app still sends one flat call and
+reads figures from its reply, so against the real server a run is recorded as pending until the
+provider is changed to that flow. Every test uses in-memory fakes of the MCP and sign-in servers. Your plan
+decides MCP access and daily limits, which Option Omega shares with its own site.

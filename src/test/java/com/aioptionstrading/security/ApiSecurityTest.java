@@ -55,6 +55,24 @@ class ApiSecurityTest {
     }
 
     @Test
+    void optionOmegaSignInIsForAdminsAndOnlyTheCallbackIsOpen() throws Exception {
+        String viewer = access.issue("oo-viewer", ApiRole.VIEWER, Set.of()).token();
+
+        mvc.perform(post("/api/v1/admin/option-omega/sign-in")).andExpect(status().isUnauthorized());
+        mvc.perform(post("/api/v1/admin/option-omega/sign-in").with(TestAuth.bearer(viewer)))
+                .andExpect(status().isForbidden());
+        // Option Omega is off in tests, so an admin reaches the controller and is told it is not set up.
+        mvc.perform(post("/api/v1/admin/option-omega/sign-in").with(TestAuth.admin())).andExpect(status().isConflict());
+        // The browser returning from Option Omega has no API token; the callback answers it.
+        mvc.perform(get("/api/v1/option-omega/callback").param("state", "s").param("code", "c"))
+                .andExpect(status().isConflict());
+        mvc.perform(post("/api/v1/option-omega/callback")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/v1/admin/option-omega/tools")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/v1/admin/option-omega/tools").with(TestAuth.admin())).andExpect(status().isOk())
+                .andExpect(jsonPath("$").isEmpty());
+    }
+
+    @Test
     void aViewerReadsOnlyItsAccountsAndChangesNothing() throws Exception {
         long mine = account("viewer-mine");
         long other = account("viewer-other");

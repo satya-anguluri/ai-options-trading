@@ -14,8 +14,10 @@ import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * A small client for an MCP server over streamable HTTP: initialize, list tools and call a tool.
- * Replies may come as JSON or as a server-sent event stream. The bearer token is only ever put in
- * the Authorization header and is never logged or put in an error.
+ * Replies may come as JSON or as a server-sent event stream. The bearer token comes from an
+ * {@link AccessTokenSource}, is only ever put in the Authorization header and is never logged or put in
+ * an error. When the server turns a token down, the source is told once and, if it has a new token
+ * (a refreshed sign-in), the request is sent once more.
  */
 public class McpClient {
 
@@ -26,7 +28,8 @@ public class McpClient {
     static final int MAX_TOOLS = 10_000;
 
     private final URI endpoint;
-    private final String token;
+    private final AccessTokenSource tokens;
+    private volatile String lastToken;
     private final Duration timeout;
     private final McpTransport transport;
     private final ObjectMapper json;
@@ -38,11 +41,16 @@ public class McpClient {
      * builds it (the adapter, a live check or a test).
      */
     public McpClient(URI endpoint, String token, Duration timeout, McpTransport transport, ObjectMapper json) {
+        this(endpoint, AccessTokenSource.fixed(token), timeout, transport, json);
+    }
+
+    public McpClient(URI endpoint, AccessTokenSource tokens, Duration timeout, McpTransport transport,
+            ObjectMapper json) {
         if (endpoint == null || !"https".equalsIgnoreCase(endpoint.getScheme())) {
             throw new IllegalArgumentException("The Option Omega MCP address must be an https address");
         }
         this.endpoint = endpoint;
-        this.token = token;
+        this.tokens = tokens;
         this.timeout = timeout;
         this.transport = transport;
         this.json = json;
@@ -142,6 +150,9 @@ public class McpClient {
         message.put("jsonrpc", "2.0");
         message.put("method", "notifications/initialized");
         McpTransport.Response response = post(message.toString(), session);
+        if (response.status() == 401 && tokens.rejected(lastToken)) {
+            response = post(message.toString(), session);
+        }
         if (response.status() >= 300) {
             throw new McpException("MCP server refused the initialized notification with HTTP " + response.status(),
                     true);
@@ -159,6 +170,9 @@ public class McpClient {
         message.put("method", method);
         message.set("params", params);
         McpTransport.Response response = post(message.toString(), session);
+        if (response.status() == 401 && tokens.rejected(lastToken)) {
+            response = post(message.toString(), session);
+        }
         if (response.status() == 401 || response.status() == 403) {
             throw new McpException("MCP server rejected the credentials (HTTP " + response.status() + ")", true);
         }
@@ -187,6 +201,7 @@ public class McpClient {
     /** Removes the token, and any bearer credential, from text the server wrote. */
     String redact(String text) {
         String out = text;
+        String token = lastToken;
         if (token != null && !token.isBlank()) {
             out = out.replace(token, "[redacted]");
         }
@@ -199,9 +214,9 @@ public class McpClient {
         headers.put("Content-Type", "application/json");
         headers.put("Accept", "application/json, text/event-stream");
         headers.put("MCP-Protocol-Version", PROTOCOL_VERSION);
-        if (token != null && !token.isBlank()) {
-            headers.put("Authorization", "Bearer " + token);
-        }
+        String token = tokens.accessToken();
+        lastToken = token;
+        headers.put("Authorization", "Bearer " + token);
         if (session != null && !session.isEmpty()) {
             headers.put("Mcp-Session-Id", session);
         }
