@@ -23,7 +23,7 @@ places at once.
 | --- | --- |
 | REST client: auth headers, bounded retries with backoff (honours `Retry-After`), monthly budget, at most 3 requests in flight, path and ticker checks | `UnusualWhalesClient` |
 | Normalized data with source endpoint, provider timestamp and receive time (`DataProvenance`) | `UnusualWhalesMarketData` |
-| Websocket stream: joins channels, reconnects with capped backoff, rejoins, drops duplicates, reports gaps | `UnusualWhalesStream` |
+| Websocket stream: joins channels, reconnects with capped backoff, rejoins, drops duplicates, reports gaps, and turns eight channels into records | `UnusualWhalesStream`, `StreamChannel` |
 | Provider health (UP, DEGRADED, DOWN) on `/actuator/health` as `unusualWhales`; not part of readiness, so an outage marks data degraded without taking the service offline | `ProviderHealth`, `UnusualWhalesHealthIndicator` |
 | Which endpoints your plan includes, checked live | `EntitlementProbe` |
 
@@ -50,6 +50,30 @@ is left out of logs, error messages, health details and `toString()`, and the te
 | Gamma, delta, charm and vanna exposure by strike | `/api/stock/{ticker}/spot-exposures/strike` (paged, 500 a page, read until an empty page) | `StrikeExposure`, `GreekExposure` | each strike's `time` |
 | Charm and vanna per contract | `/api/stock/{ticker}/greeks` (one expiry), joined onto the chain by option symbol, or by strike and side when a row has no symbol | `OptionContractSnapshot.charm()`, `vanna()` | the Greeks row's market date, in `charmVannaProvenance` |
 | Income, balance sheet, cash flow and reported EPS | `/api/stock/{ticker}/financials` | `CompanyFinancials` | none given |
+
+### Streamed channels
+
+`stream.subscribe(StreamChannel.PRICE, "SPY", quote -> ...)` joins `price:SPY` and delivers each
+message as a record instead of raw JSON. Pass a null ticker for the whole channel. A message
+missing its required fields is skipped and counted in `unreadableRecords()`.
+
+| Channel | `StreamChannel` | Platform type | Freshness taken from |
+| --- | --- | --- | --- |
+| `price`, `price:TICKER` | `PRICE` | `UnderlyingQuote` (last price and session volume only) | `time` |
+| `option_trades`, `option_trades:TICKER` | `OPTION_TRADES` | `OptionTrade`, with the side from its tags | `executed_at` |
+| `flow-alerts` | `FLOW_ALERTS` | `FlowAlert`, as from REST | `executed_at` |
+| `gex`, `gex:TICKER` | `GEX` | `TickerExposure` (per 1% move, by open interest, volume and side) | `timestamp` |
+| `gex_strike`, `gex_strike:TICKER` | `GEX_BY_STRIKE` | `StrikeExposure`, as from REST | `timestamp` |
+| `interpolated_iv`, `interpolated_iv:TICKER` | `INTERPOLATED_IV` | `ImpliedVolatilityPoint`, without a percentile | arrival, for today's date; otherwise the date's close |
+| `market_tide` | `MARKET_TIDE` | `MarketTidePoint` | `timestamp` |
+| `news` | `NEWS` | `NewsHeadline` | `timestamp` |
+
+The stream labels its side-split exposure `_ask_vol` and `_bid_vol` where REST uses `_ask` and
+`_bid`. Interpolated IV is the same data over both, with the same horizons (1 to 365 days, which
+the provider's websocket documentation calls trading days), so `WhalesSignalPolicy.targetDays`
+means the same either way. Other
+channels, such as quotes, greeks, SEC filings and futures, still arrive as raw messages through
+`subscribe(channelName, listener)`.
 
 A value with no provider timestamp counts as stale (`DataProvenance.isStaleAt`), because its
 freshness cannot be shown.
@@ -92,8 +116,8 @@ assume any plan):
 - **Exposure and fundamentals fields.** Gamma exposure, financials and charm/vanna follow the
   documentation's examples. Check them against live responses with the smoke test; the gamma
   exposure endpoint needs API Basic or above.
-- **Stream normalization.** Streamed messages arrive as raw JSON with provenance; only flow alerts
-  have a mapper so far.
+- **Streamed fields.** The channel readers follow the documentation's channel pages and the
+  provider's published sample output. Check them against a live stream, which needs API Advanced.
 - **AWS.** The token is not yet wired into the ECS task's secrets.
 - **Measured benefit.** The trial below shows how Unusual Whales changes each pick. Measuring
   whether that made money needs the outcomes that paper trading (INT-012) will record.

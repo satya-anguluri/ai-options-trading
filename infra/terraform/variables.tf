@@ -114,6 +114,12 @@ variable "paper_broker_secret_arn" {
   default     = null
 }
 
+variable "api_bootstrap_secret_arn" {
+  description = "Optional Secrets Manager ARN holding JSON {\"token_sha256\":...}: the SHA-256 of the first admin API token. Created outside Terraform; the token itself is never stored anywhere."
+  type        = string
+  default     = null
+}
+
 variable "alarm_email" {
   description = "Optional email address subscribed to alarm notifications."
   type        = string

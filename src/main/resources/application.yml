@@ -84,6 +84,16 @@ integrations:
     monthly-request-budget: ${UW_MONTHLY_REQUEST_BUDGET:}
     stream:
       enabled: ${UW_STREAM_ENABLED:false}
+  # Alpaca paper brokerage. Off unless ALPACA_ENABLED=true. It only ever talks to
+  # https://paper-api.alpaca.markets with the TRADING_PAPER_BROKER_KEY_ID and
+  # TRADING_PAPER_BROKER_SECRET keys, and refuses to start in a LIVE runtime.
+  alpaca:
+    enabled: ${ALPACA_ENABLED:false}
+
+# API access. Every API call needs a bearer token. To create the first admin, set this to the
+# SHA-256 (hex) of a token you generated; the token itself never goes in config. See docs/security.md.
+security:
+  bootstrap-admin-token-sha256: ${SECURITY_BOOTSTRAP_ADMIN_TOKEN_SHA256:}
 
 # Governance review (Capstead). Until a verified Capstead adapter exists, a stub stands in and says
 # so. GOVERNANCE_REQUIRED=true makes new risk wait for approval; it is always on while live trading

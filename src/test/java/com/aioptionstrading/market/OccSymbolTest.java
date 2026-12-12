@@ -44,6 +44,8 @@ class OccSymbolTest {
     void rejectsInvalidInput() {
         LocalDate d = LocalDate.of(2026, 6, 19);
         assertThatThrownBy(() -> OccSymbol.parse("not a symbol")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> OccSymbol.parse("TSLA251316C00355000")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> OccSymbol.parse("TSLA250231C00355000")).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new OccSymbol("TOOLONGX", d, OptionRight.CALL, BigDecimal.TEN))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new OccSymbol("SPY", d, OptionRight.CALL, new BigDecimal("1.0005")))

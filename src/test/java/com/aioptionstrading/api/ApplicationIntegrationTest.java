@@ -1,5 +1,6 @@
 package com.aioptionstrading.api;
 
+import com.aioptionstrading.TestAuth;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.hasSize;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -86,17 +87,17 @@ class ApplicationIntegrationTest {
 
     @Test
     void healthReportsUpWithPaperModeAndProbes() throws Exception {
-        mvc.perform(get("/actuator/health"))
+        mvc.perform(get("/actuator/health").with(TestAuth.admin()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("UP"))
                 .andExpect(jsonPath("$.components.tradingMode.status").value("UP"));
-        mvc.perform(get("/actuator/health/liveness")).andExpect(status().isOk());
-        mvc.perform(get("/actuator/health/readiness")).andExpect(status().isOk());
+        mvc.perform(get("/actuator/health/liveness").with(TestAuth.admin())).andExpect(status().isOk());
+        mvc.perform(get("/actuator/health/readiness").with(TestAuth.admin())).andExpect(status().isOk());
     }
 
     @Test
     void systemInfoShowsPaperModeAndLiveOff() throws Exception {
-        mvc.perform(get("/api/v1/system"))
+        mvc.perform(get("/api/v1/system").with(TestAuth.admin()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.tradingMode").value("PAPER"))
                 .andExpect(jsonPath("$.liveTradingEnabled").value(false));
@@ -104,9 +105,9 @@ class ApplicationIntegrationTest {
 
     @Test
     void tagsResponsesWithRequestId() throws Exception {
-        mvc.perform(get("/api/v1/system").header("X-Request-Id", "abc-123"))
+        mvc.perform(get("/api/v1/system").header("X-Request-Id", "abc-123").with(TestAuth.admin()))
                 .andExpect(header().string("X-Request-Id", "abc-123"));
-        mvc.perform(get("/api/v1/system").header("X-Request-Id", "bad id\nwith newline"))
+        mvc.perform(get("/api/v1/system").header("X-Request-Id", "bad id\nwith newline").with(TestAuth.admin()))
                 .andExpect(header().string("X-Request-Id", org.hamcrest.Matchers.not("bad id\nwith newline")));
     }
 
@@ -114,42 +115,42 @@ class ApplicationIntegrationTest {
     void opensAndReadsAnAccount() throws Exception {
         String location = mvc.perform(post("/api/v1/accounts")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"name\":\"Paper 5k\"}"))
+                        .content("{\"name\":\"Paper 5k\"}").with(TestAuth.admin()))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.tradingMode").value("PAPER"))
                 .andExpect(jsonPath("$.ownerType").value("INDIVIDUAL"))
                 .andExpect(jsonPath("$.baseCurrency").value("USD"))
                 .andReturn().getResponse().getHeader("Location");
 
-        mvc.perform(get(location)).andExpect(status().isOk()).andExpect(jsonPath("$.name").value("Paper 5k"));
+        mvc.perform(get(location).with(TestAuth.admin())).andExpect(status().isOk()).andExpect(jsonPath("$.name").value("Paper 5k"));
     }
 
     @Test
     void paperRuntimeRefusesToOpenLiveAccount() throws Exception {
         mvc.perform(post("/api/v1/accounts")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"name\":\"Real money\",\"tradingMode\":\"LIVE\"}"))
+                        .content("{\"name\":\"Real money\",\"tradingMode\":\"LIVE\"}").with(TestAuth.admin()))
                 .andExpect(status().isConflict());
     }
 
     @Test
     void validatesRequests() throws Exception {
-        mvc.perform(post("/api/v1/accounts").contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"\"}"))
+        mvc.perform(post("/api/v1/accounts").contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"\"}").with(TestAuth.admin()))
                 .andExpect(status().isBadRequest());
-        mvc.perform(get("/api/v1/accounts/999999")).andExpect(status().isNotFound());
+        mvc.perform(get("/api/v1/accounts/999999").with(TestAuth.admin())).andExpect(status().isNotFound());
     }
 
     @Test
     void rejectsAnUnknownCurrencyAsABadRequest() throws Exception {
         mvc.perform(post("/api/v1/accounts")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"name\":\"Odd money\",\"baseCurrency\":\"ZZZ\"}"))
+                        .content("{\"name\":\"Odd money\",\"baseCurrency\":\"ZZZ\"}").with(TestAuth.admin()))
                 .andExpect(status().isBadRequest());
     }
 
     @Test
     void readinessIncludesTheDatabase() throws Exception {
-        mvc.perform(get("/actuator/health/readiness"))
+        mvc.perform(get("/actuator/health/readiness").with(TestAuth.admin()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.components.db.status").value("UP"));
     }
@@ -203,27 +204,27 @@ class ApplicationIntegrationTest {
                 new BigDecimal("4998.70"), new BigDecimal("4502.70"), new BigDecimal("-1.30"), BigDecimal.ZERO,
                 new BigDecimal("1.30"), new BigDecimal("5000"), now));
 
-        mvc.perform(get("/api/v1/accounts/{id}/positions", mine.getId()))
+        mvc.perform(get("/api/v1/accounts/{id}/positions", mine.getId()).with(TestAuth.admin()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$", hasSize(1)))
                 .andExpect(jsonPath("$[0].quantity").value(2))
                 .andExpect(jsonPath("$[0].averagePrice").value("2.480000"))
                 .andExpect(jsonPath("$[0].realizedPnl").value("-1.3000"));
-        mvc.perform(get("/api/v1/accounts/{id}/orders", mine.getId()))
+        mvc.perform(get("/api/v1/accounts/{id}/orders", mine.getId()).with(TestAuth.admin()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$", hasSize(1)))
                 .andExpect(jsonPath("$[0].status").value("FILLED"))
                 .andExpect(jsonPath("$[0].legCount").value(1));
-        mvc.perform(get("/api/v1/accounts/{id}/cash", mine.getId()))
+        mvc.perform(get("/api/v1/accounts/{id}/cash", mine.getId()).with(TestAuth.admin()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.total").value("4502.7000"))
                 .andExpect(jsonPath("$.settled").value("4998.7000"))
                 .andExpect(jsonPath("$.unsettled").value("-496.0000"));
 
         // The other account sees none of it.
-        mvc.perform(get("/api/v1/accounts/{id}/positions", other.getId())).andExpect(jsonPath("$", hasSize(0)));
-        mvc.perform(get("/api/v1/accounts/{id}/orders", other.getId())).andExpect(jsonPath("$", hasSize(0)));
-        mvc.perform(get("/api/v1/accounts/{id}/cash", other.getId()))
+        mvc.perform(get("/api/v1/accounts/{id}/positions", other.getId()).with(TestAuth.admin())).andExpect(jsonPath("$", hasSize(0)));
+        mvc.perform(get("/api/v1/accounts/{id}/orders", other.getId()).with(TestAuth.admin())).andExpect(jsonPath("$", hasSize(0)));
+        mvc.perform(get("/api/v1/accounts/{id}/cash", other.getId()).with(TestAuth.admin()))
                 .andExpect(jsonPath("$.total").value("15000.0000"));
 
         assertThat(strategies.findByAccountIdOrderByIdAsc(other.getId())).isEmpty();

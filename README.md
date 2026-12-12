@@ -26,6 +26,12 @@ MySQL and AWS, and is designed so every decision, order and dollar can be traced
 Unusual Whales market data (REST and websocket) is off by default. See
 [docs/unusual-whales.md](docs/unusual-whales.md) for setup, what is normalized and what is still a gap.
 
+## Brokerage
+
+Alpaca paper trading is off by default and can never reach a live account. See
+[docs/brokerage.md](docs/brokerage.md) for setup, what is read, how orders are checked and
+reconciled, and what is not supported.
+
 ## Run it locally
 
 Prerequisites: Java 21, Maven 3.9+, Docker.

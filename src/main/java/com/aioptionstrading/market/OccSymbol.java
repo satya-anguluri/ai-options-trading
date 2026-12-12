@@ -17,7 +17,9 @@ import java.util.regex.Pattern;
  */
 public record OccSymbol(String root, LocalDate expiration, OptionRight right, BigDecimal strike) {
 
-    private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("yyMMdd");
+    /** Strict, so an impossible date such as 250231 is refused instead of rolled back to Feb 28. */
+    private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("uuMMdd")
+            .withResolverStyle(java.time.format.ResolverStyle.STRICT);
     private static final Pattern FORMAT = Pattern.compile("^([A-Z0-9.]{1,6})\\s*(\\d{6})([CP])(\\d{8})$");
     private static final BigDecimal THOUSAND = BigDecimal.valueOf(1000);
 
@@ -47,7 +49,12 @@ public record OccSymbol(String root, LocalDate expiration, OptionRight right, Bi
         if (!m.matches()) {
             throw new IllegalArgumentException("Not an OCC option symbol: " + symbol);
         }
-        LocalDate expiration = LocalDate.parse(m.group(2), DATE);
+        LocalDate expiration;
+        try {
+            expiration = LocalDate.parse(m.group(2), DATE);
+        } catch (java.time.format.DateTimeParseException e) {
+            throw new IllegalArgumentException("Not a valid expiration date in " + symbol, e);
+        }
         OptionRight right = m.group(3).equals("C") ? OptionRight.CALL : OptionRight.PUT;
         BigDecimal strike = new BigDecimal(m.group(4)).divide(THOUSAND);
         return new OccSymbol(m.group(1), expiration, right, strike);

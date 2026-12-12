@@ -6,7 +6,8 @@ import java.math.BigDecimal;
  * Thresholds for reading direction and volatility from Unusual Whales data. These are starting
  * points to tune in the trial, not findings.
  *
- * @param targetDays         the IV term-structure horizon used for the volatility read and outlook
+ * @param targetDays         the IV term-structure horizon used for the volatility read and outlook, in
+ *                           the provider's horizon days (see {@code ImpliedVolatilityPoint.days})
  * @param highIvPercentile   IV percentile (0 to 100) at or above which volatility counts as high
  * @param lowIvPercentile    IV percentile at or below which volatility counts as low
  * @param minFlowAlerts      fewest flow alerts needed before flow says anything about direction
