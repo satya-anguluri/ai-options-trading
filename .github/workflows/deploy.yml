@@ -26,14 +26,38 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  deploy:
-    name: Deploy to paper-dev
+  # CI for an older commit can finish after a newer one, so an automatic run deploys only the commit
+  # that is still at the tip of main. Deploying an older commit on purpose is a manual run.
+  latest:
+    name: Check the commit is the latest on main
     if: >-
       vars.DEPLOY_ENABLED == 'true' && (
         github.event_name == 'workflow_dispatch' || (
           github.event.workflow_run.conclusion == 'success' &&
           github.event.workflow_run.event == 'push' &&
           github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-latest
+    outputs:
+      current: ${{ steps.check.outputs.current }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then echo "current=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          tip=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          if [ "$tip" = "$COMMIT" ]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "current=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Skipping $COMMIT because main has moved on to $tip"
+          fi
+
+  deploy:
+    name: Deploy to paper-dev
+    needs: latest
+    if: needs.latest.outputs.current == 'true'
     runs-on: ubuntu-latest
     environment: paper-dev
     env:
@@ -125,7 +149,14 @@ jobs:
       - name: Plan
         env:
           ALLOW_REPLACEMENTS: ${{ inputs.allow_replacements || false }}
+          GH_TOKEN: ${{ github.token }}
         run: |
+          # Check again: a newer commit may have landed while this run waited for approval.
+          if [ "$GITHUB_EVENT_NAME" = "workflow_run" ] &&
+            [ "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" != "$COMMIT" ]; then
+            echo "::error::main has moved on since this run started, so it stops without deploying"
+            exit 1
+          fi
           terraform plan -no-color -var-file=stack.tfvars -var "container_image=$IMAGE" -out=tfplan \
             > plan.log 2>&1 || { grep -E '^(Error|│)' plan.log; exit 1; }
           grep -E '^(Plan:|No changes)' plan.log
