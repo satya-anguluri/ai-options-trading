@@ -98,6 +98,40 @@ class EvidenceServiceTest {
     }
 
     @Test
+    @Transactional
+    void detectsAChangedIdOnTheNewestEntry() {
+        EvidenceEntry e = evidence.record(EvidenceKind.FILL, null, "order", "evidence-test-6", Map.of(), "test");
+        tamper("UPDATE evidence_entries SET id = ? WHERE id = ?", e.getId() + 1000, e.getId());
+
+        assertThat(evidence.verify().intact()).isFalse();
+    }
+
+    @Test
+    @Transactional
+    void detectsATimeChangedWithinTheSameMillisecond() {
+        EvidenceEntry e = evidence.record(EvidenceKind.FILL, null, "order", "evidence-test-7", Map.of(), "test");
+        tamper("UPDATE evidence_entries SET recorded_at = ? WHERE id = ?",
+                java.sql.Timestamp.from(e.getRecordedAt().plusNanos(1_000)), e.getId());
+
+        EvidenceService.Verification v = evidence.verify();
+        assertThat(v.intact()).isFalse();
+        assertThat(v.firstBrokenId()).isEqualTo(e.getId());
+    }
+
+    @Test
+    @Transactional
+    void verifiedEntriesAreNotKeptInMemory() {
+        EvidenceEntry e = evidence.record(EvidenceKind.FILL, null, "order", "evidence-test-8", Map.of(), "test");
+        em.flush();
+        em.clear();
+
+        assertThat(evidence.verify().intact()).isTrue();
+        assertThat(em.unwrap(org.hibernate.Session.class).getStatistics().getEntityKeys())
+                .noneMatch(k -> String.valueOf(k).contains("EvidenceEntry"));
+        assertThat(e.getId()).isPositive();
+    }
+
+    @Test
     void rejectsSubjectsThatAreMissingOrTooLong() {
         assertThatThrownBy(() -> evidence.record(EvidenceKind.FILL, null, "order", " ", List.of(), "test"))
                 .isInstanceOf(IllegalArgumentException.class);

@@ -43,4 +43,15 @@ class RedactorTest {
         assertThat(r.redactedPaths()).isEmpty();
         assertThat(r.payload().get("occ").asText()).isEqualTo("SPY   261218C00500000");
     }
+
+    @Test
+    void masksBrokerKeyIdsAndNumbersThatEndASentence() {
+        Redactor.Result r = redactor.redact(Map.of("keyId", "PKABCDEF", "key_id", "PK2",
+                "note", "Charged card 4111111111111111.", "price", "0.1234567890123456"));
+        JsonNode p = r.payload();
+        assertThat(p.get("keyId").asText()).isEqualTo(Redactor.MASK);
+        assertThat(p.get("key_id").asText()).isEqualTo(Redactor.MASK);
+        assertThat(p.get("note").asText()).isEqualTo("Charged card " + Redactor.MASK + ".");
+        assertThat(p.get("price").asText()).isEqualTo("0.1234567890123456");
+    }
 }

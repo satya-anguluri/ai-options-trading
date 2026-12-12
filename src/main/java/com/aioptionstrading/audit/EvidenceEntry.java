@@ -4,8 +4,6 @@ import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
-import jakarta.persistence.GeneratedValue;
-import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import java.time.Instant;
@@ -19,8 +17,8 @@ import java.time.Instant;
 @Table(name = "evidence_entries")
 public class EvidenceEntry {
 
+    /** The entry's position in the chain, starting at 1; assigned under the chain-head lock. */
     @Id
-    @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
     @Column(name = "account_id", updatable = false)
@@ -60,8 +58,9 @@ public class EvidenceEntry {
     protected EvidenceEntry() {
     }
 
-    EvidenceEntry(Long accountId, EvidenceKind kind, String subjectType, String subjectRef, String payloadJson,
+    EvidenceEntry(long id, Long accountId, EvidenceKind kind, String subjectType, String subjectRef, String payloadJson,
             String redactedPaths, Long correctsEntryId, String recordedBy, Instant recordedAt, String previousHash) {
+        this.id = id;
         this.accountId = accountId;
         this.kind = kind;
         this.subjectType = subjectType;
@@ -77,9 +76,10 @@ public class EvidenceEntry {
 
     /** The hash this entry should have, from its stored fields. */
     public String computeHash() {
-        return EvidenceHash.of(previousHash, String.valueOf(accountId), kind.name(), subjectType, subjectRef,
-                payloadJson, redactedPaths, String.valueOf(correctsEntryId), recordedBy,
-                String.valueOf(recordedAt.toEpochMilli()));
+        // Covers the id and the full stored (microsecond) time, so neither can be changed unnoticed.
+        return EvidenceHash.of(previousHash, String.valueOf(id), String.valueOf(accountId), kind.name(), subjectType,
+                subjectRef, payloadJson, redactedPaths, String.valueOf(correctsEntryId), recordedBy,
+                recordedAt.getEpochSecond() + "." + String.format("%09d", recordedAt.getNano()));
     }
 
     public Long getId() {

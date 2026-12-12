@@ -1,7 +1,8 @@
 -- INT-015 evidence: an append-only, hash-chained record of decisions, approvals, broker traffic and fills.
 
 CREATE TABLE evidence_entries (
-    id                BIGINT       NOT NULL AUTO_INCREMENT,
+    -- The entry's position in the chain, assigned under the chain-head lock and covered by its hash.
+    id                BIGINT       NOT NULL,
     account_id        BIGINT       NULL,
     kind              VARCHAR(20)  NOT NULL,
     subject_type      VARCHAR(40)  NOT NULL,

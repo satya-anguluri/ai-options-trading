@@ -21,11 +21,11 @@ public final class Redactor {
     public static final String MASK = "[REDACTED]";
 
     private static final Pattern SENSITIVE_KEY = Pattern.compile(
-            "(?i).*(token|secret|password|passphrase|authorization|api[_-]?key|private[_-]?key|credential"
+            "(?i).*(token|secret|password|passphrase|authorization|api[_-]?key|private[_-]?key|key[_-]?id|credential"
                     + "|account[_-]?number|routing|ssn|social[_-]?security|card[_-]?number|cvv|cookie).*");
     private static final Pattern BEARER = Pattern.compile("(?i)bearer\\s+[A-Za-z0-9._~+/=-]+");
     private static final Pattern PLATFORM_TOKEN = Pattern.compile("aot_[A-Za-z0-9_-]{10,}");
-    private static final Pattern LONG_NUMBER = Pattern.compile("(?<![\\d.])\\d{12,19}(?![\\d.])");
+    private static final Pattern LONG_NUMBER = Pattern.compile("(?<![\\d.])\\d{12,19}(?!\\d|\\.\\d)");
 
     private final ObjectMapper json;
 

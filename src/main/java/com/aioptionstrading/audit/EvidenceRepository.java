@@ -8,8 +8,6 @@ import org.springframework.data.repository.Repository;
 /** Append and read only: no update or delete methods are exposed. */
 public interface EvidenceRepository extends Repository<EvidenceEntry, Long> {
 
-    EvidenceEntry save(EvidenceEntry entry);
-
     Optional<EvidenceEntry> findById(Long id);
 
     List<EvidenceEntry> findBySubjectTypeAndSubjectRefOrderByIdAsc(String subjectType, String subjectRef);

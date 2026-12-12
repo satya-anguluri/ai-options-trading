@@ -4,6 +4,7 @@ import com.aioptionstrading.common.NotFoundException;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
+import jakarta.persistence.EntityManager;
 import java.time.Clock;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
@@ -26,9 +27,11 @@ public class EvidenceService {
     private final Redactor redactor;
     private final ObjectMapper json;
     private final Clock clock;
+    private final EntityManager em;
 
     public EvidenceService(EvidenceRepository entries, EvidenceChainHeadRepository head, ObjectMapper json,
-            Clock clock) {
+            Clock clock, EntityManager em) {
+        this.em = em;
         this.entries = entries;
         this.head = head;
         this.json = json.copy().configure(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS, true);
@@ -75,9 +78,18 @@ public class EvidenceService {
     public record Verification(boolean intact, long checked, Long firstBrokenId, String problem) {
     }
 
-    /** Recomputes every hash and link. Any edited, removed or reordered entry is reported. */
-    @Transactional(readOnly = true)
+    /**
+     * Recomputes every hash and link. Any edited, removed or reordered entry is reported.
+     *
+     * <p>Writable on purpose: it locks the chain head first, which MySQL refuses in a read-only
+     * transaction. Holding that lock before reading any entry means no append can land between the
+     * scan and the head comparison. Entries are detached page by page so memory stays bounded.
+     */
+    @Transactional
     public Verification verify() {
+        EvidenceChainHead h = head.lockHead().orElseThrow();
+        String headHash = h.lastHash();
+        long headEntries = h.entries();
         String previous = EvidenceHash.GENESIS;
         long checked = 0;
         long after = 0;
@@ -95,13 +107,17 @@ public class EvidenceService {
                     return new Verification(false, checked, e.getId(), "Entry " + e.getId()
                             + " was changed after it was recorded");
                 }
+                if (e.getId() != checked + 1) {
+                    return new Verification(false, checked, e.getId(), "Entry " + e.getId()
+                            + " is out of sequence");
+                }
                 previous = e.getEntryHash();
                 after = e.getId();
                 checked++;
             }
+            page.forEach(em::detach);
         }
-        EvidenceChainHead h = head.lockHead().orElseThrow();
-        if (!h.lastHash().equals(previous) || h.entries() != checked) {
+        if (!headHash.equals(previous) || headEntries != checked) {
             return new Verification(false, checked, null, "The newest entries were removed");
         }
         return new Verification(true, checked, null, null);
@@ -124,8 +140,10 @@ public class EvidenceService {
         }
         EvidenceChainHead h = head.lockHead()
                 .orElseThrow(() -> new IllegalStateException("Evidence chain head is missing"));
-        EvidenceEntry entry = entries.save(new EvidenceEntry(accountId, kind, subjectType, subjectRef, payloadJson,
-                paths, corrects, by, clock.instant().truncatedTo(ChronoUnit.MILLIS), h.lastHash()));
+        // The head lock serialises appends, so the next position is free; the column keeps micros.
+        EvidenceEntry entry = new EvidenceEntry(h.entries() + 1, accountId, kind, subjectType, subjectRef,
+                payloadJson, paths, corrects, by, clock.instant().truncatedTo(ChronoUnit.MICROS), h.lastHash());
+        em.persist(entry);
         h.advance(entry.getEntryHash());
         return entry;
     }
