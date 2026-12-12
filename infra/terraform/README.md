@@ -5,14 +5,14 @@ live trading needs its own recorded authorization first.
 
 ```
 internet ──443──> ALB (public subnets, allowed CIDRs only, TLS 1.2+/1.3)
-                   └──8080──> ECS Fargate tasks (private subnets, no public IP)
+                   └──8080──> ECS Fargate tasks (public subnets, admit only the ALB)
                                 ├──3306──> RDS MySQL 8.4 (private, encrypted, TLS required)
-                                └──443───> AWS APIs, market data, broker APIs (via NAT)
+                                └──443───> AWS APIs, market data, broker APIs (direct)
 ```
 
 | File | Resources |
 | --- | --- |
-| `network.tf` | VPC, public/private subnets in two AZs, NAT gateway, security groups (ALB → app → DB only) |
+| `network.tf` | VPC, public/private subnets in two AZs, optional NAT gateway, security groups (ALB → app → DB only) |
 | `database.tf` | RDS MySQL 8.4: encrypted gp3 storage, automated backups (point-in-time restore), deletion protection, final snapshot, password generated and stored by RDS in Secrets Manager |
 | `ecr.tf` | Immutable image tags, scan on push, keeps the last 30 images |
 | `ecs.tf` | Cluster with Container Insights, task definition (non-root, secrets injected from Secrets Manager), service with deployment circuit breaker and automatic rollback |
@@ -21,6 +21,12 @@ internet ──443──> ALB (public subnets, allowed CIDRs only, TLS 1.2+/1.3)
 | `monitoring.tf` | SNS alarm topic and alarms for unhealthy targets, 5xx errors, app CPU, DB CPU and DB free storage |
 
 ## Deploy
+
+By default tasks run in the public subnets with a public address and no NAT gateway, which saves
+about $35 a month; their security group still admits only the load balancer, and the database stays
+in the private subnets. Set `use_nat_gateway = true` to run tasks in the private subnets with no
+public address, reaching the internet through one NAT gateway. Without a NAT, a task's outbound
+address changes when it restarts, so a provider that requires a fixed source address needs the NAT.
 
 1. Create an S3 bucket and DynamoDB table for state, then copy
    `environments/paper.backend.hcl.example` to `environments/paper.backend.hcl`.

@@ -40,6 +40,12 @@ variable "vpc_cidr" {
   }
 }
 
+variable "use_nat_gateway" {
+  description = "Run tasks in private subnets behind a NAT gateway (about $35 a month more). When false, tasks get a public address in the public subnets, and their security group still admits only the load balancer. The database stays private either way."
+  type        = bool
+  default     = false
+}
+
 variable "allowed_ingress_cidrs" {
   description = "CIDR blocks allowed to reach the load balancer over HTTPS. There is no open default."
   type        = list(string)
