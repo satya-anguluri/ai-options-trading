@@ -6,6 +6,7 @@ import static com.aioptionstrading.entry.EntryFixtures.evidence;
 import static com.aioptionstrading.entry.EntryFixtures.flat;
 import static com.aioptionstrading.entry.EntryFixtures.plan;
 import static com.aioptionstrading.entry.EntryFixtures.quote;
+import static com.aioptionstrading.entry.EntryFixtures.state;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.aioptionstrading.entry.EntryEvidence.Thesis;
@@ -78,5 +79,19 @@ class EntryReplayTest {
 
         assertThat(adaptive.units()).isZero();
         assertThat(adaptive.trades()).isEmpty();
+    }
+
+    @Test
+    void theGuardianSeesWhatTheReplayHasAlreadyBought() {
+        // On $50,000 the per-position limit is $1,000. The first 4 units risk $800, so adding 3 at $225 would
+        // breach it; judged alone, as before, the addition would have passed.
+        EntryReplay small = new EntryReplay(ENGINE, at -> state(at, "50000"));
+        List<EntryReplay.Step> path = List.of(step(0, "200", "102", Trend.WITH, Thesis.VALID),
+                step(2, "225", "105", Trend.WITH, Thesis.VALID));
+
+        EntryReplay.Outcome adaptive = small.adaptive(plan(), path);
+
+        assertThat(adaptive.units()).isEqualTo(4);
+        assertThat(adaptive.trades()).extracting(EntryDecision::action).containsExactly(EntryAction.ENTER);
     }
 }

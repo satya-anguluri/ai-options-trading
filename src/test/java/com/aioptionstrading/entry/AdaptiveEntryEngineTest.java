@@ -172,6 +172,61 @@ class AdaptiveEntryEngineTest {
     }
 
     @Test
+    void anOldPriceNeverClosesThePositionButAFreshThesisOrADeadlineDoes() {
+        // The trend and price inputs are an hour old; the thesis was checked a minute ago.
+        Instant oldInputs = LATER.minus(Duration.ofHours(1));
+        EntryEvidence oldPrice = new EntryEvidence(LATER, Thesis.VALID, LATER.minusSeconds(60), Trend.NEUTRAL, false,
+                true, false, new BigDecimal("94"), oldInputs);
+        EntryEvidence freshThesis = new EntryEvidence(LATER, Thesis.INVALIDATED, LATER.minusSeconds(60), Trend.NEUTRAL,
+                false, true, false, new BigDecimal("100"), oldInputs);
+        Instant deadline = Instant.parse("2027-02-01T21:00:00Z");
+        EntryEvidence pastDeadline = new EntryEvidence(deadline, Thesis.VALID, deadline.minusSeconds(60), Trend.WITH,
+                false, true, false, new BigDecimal("102"), deadline.minus(Duration.ofHours(1)));
+
+        EntryDecision price = next(started(), oldPrice, quote("150", LATER));
+        EntryDecision thesis = next(started(), freshThesis, quote("190", LATER));
+        EntryDecision time = next(started(), pastDeadline, quote("200", deadline));
+
+        assertThat(price.action()).isEqualTo(EntryAction.HOLD);
+        assertThat(price.reasons().get(0)).isEqualTo("No addition on stale evidence");
+        assertThat(thesis.action()).isEqualTo(EntryAction.EXIT);
+        assertThat(thesis.reasons()).containsExactly("The thesis is invalidated");
+        assertThat(time.action()).isEqualTo(EntryAction.EXIT);
+        assertThat(time.reasons()).containsExactly("Invalidated: No move by February 1");
+    }
+
+    @Test
+    void anUnknownUnderlyingPriceIsNeverReadAsInsideThePlansBoundary() {
+        EntryEvidence noPrice = new EntryEvidence(LATER, Thesis.VALID, LATER.minusSeconds(60), Trend.WITH, false, true,
+                false, null, LATER.minusSeconds(60));
+        EntryEvidence noPriceAtStart = new EntryEvidence(NOW, Thesis.VALID, NOW.minusSeconds(60), Trend.WITH, false,
+                true, false, null, NOW.minusSeconds(60));
+
+        EntryDecision add = next(started(), noPrice, quote("205", LATER));
+        EntryDecision enter = first(noPriceAtStart, quote("200", NOW));
+
+        assertThat(add.action()).isEqualTo(EntryAction.HOLD);
+        assertThat(add.units()).isZero();
+        assertThat(add.reasons()).anyMatch(r -> r.contains("underlying price is unavailable"));
+        assertThat(enter.action()).isEqualTo(EntryAction.NO_TRADE);
+        assertThat(enter.reasons()).anyMatch(r -> r.contains("underlying price is unavailable"));
+    }
+
+    @Test
+    void anAdditionIsNeverLargerThanTheLastFill() {
+        // The first addition filled only 1 of its planned 3 units, so the planned 2 that follows becomes 1,
+        // although 5 units are now held.
+        EntryState afterOne = started().add(1, quote("205", LATER), LATER);
+        Instant t = LATER.plus(Duration.ofHours(2));
+
+        EntryDecision d = next(afterOne, evidence(t), quote("210", t));
+
+        assertThat(d.action()).isEqualTo(EntryAction.ADD);
+        assertThat(d.units()).isEqualTo(1);
+        assertThat(d.reasons()).anyMatch(r -> r.contains("Cut to 1 units, the size of the last fill"));
+    }
+
+    @Test
     void holdsOnceEveryPlannedAdditionIsMade() {
         EntryState full = started().add(3, quote("205", LATER), LATER).add(2, quote("210", LATER.plusSeconds(7200)),
                 LATER.plusSeconds(7200));
@@ -209,7 +264,7 @@ class AdaptiveEntryEngineTest {
     void additionsAreCutToTheWholePositionsBudgetAndReservedCash() {
         // Eight units already risk $1,600 of the $2,000 budget: the planned 3 becomes 2.
         EntryState eight = new EntryState(8, new BigDecimal("1600"), new BigDecimal("1600"), BigDecimal.ZERO, 0,
-                new BigDecimal("200"), NOW);
+                new BigDecimal("200"), NOW, 4);
         EntryDecision budget = next(eight, evidence(LATER), quote("205", LATER));
         assertThat(budget.units()).isEqualTo(1);
         assertThat(budget.reasons()).anyMatch(r -> r.contains("Cut to 1 units to stay within the position's $2000.00 budget"));

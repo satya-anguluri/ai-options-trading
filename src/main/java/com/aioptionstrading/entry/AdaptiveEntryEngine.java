@@ -31,8 +31,11 @@ import java.util.Objects;
  *
  * <p>An addition, once the position is open:
  * <ol>
- *   <li>never acts on stale quotes or evidence ({@link EntryAction#HOLD});
- *   <li>closes the position when an invalidation condition is met or the thesis is invalidated;
+ *   <li>never acts on stale quotes ({@link EntryAction#HOLD});
+ *   <li>closes the position when a deadline passes, when a fresh underlying price crosses a price
+ *       boundary, or when a freshly checked thesis is invalidated, even if other evidence is old;
+ *   <li>otherwise holds on stale evidence, or when the underlying price is unavailable and the plan
+ *       has a price boundary;
  *   <li>is the next planned size, and only while planned additions remain, outside the expiration
  *       and earnings windows, and after the minimum time since the last entry;
  *   <li>is classed against the last entry price as staged, averaging up or averaging down, and must
@@ -74,6 +77,9 @@ public final class AdaptiveEntryEngine {
             }
             if (!e.volatilityAcceptable()) {
                 problems.add("Implied volatility makes buying now poor value");
+            }
+            if (priceUnknown(plan, e)) {
+                problems.add("The underlying price is unavailable, so the plan's price boundary cannot be checked");
             }
             invalidated(plan, e).ifPresent(problems::add);
         }
@@ -121,9 +127,24 @@ public final class AdaptiveEntryEngine {
         if (stale(q.quotedAt(), e.now(), policy.maxQuoteAge())) {
             return hold(plan, q, e, "Quotes from " + q.quotedAt() + " are older than " + policy.maxQuoteAge());
         }
-        var invalid = invalidated(plan, e);
-        if (invalid.isPresent()) {
-            return decide(plan, EntryAction.EXIT, null, s.units(), q, e, List.of(invalid.get()), null);
+        // A deadline needs no market evidence, so it can close the position on its own.
+        var deadline = plan.invalidations().stream()
+                .filter(i -> i.type() == Invalidation.Type.DEADLINE && i.triggered(null, e.now()))
+                .map(i -> "Invalidated: " + i.description()).findFirst();
+        if (deadline.isPresent()) {
+            return decide(plan, EntryAction.EXIT, null, s.units(), q, e, List.of(deadline.get()), null);
+        }
+        // A price boundary is judged only on a fresh underlying price, so an old print never closes it.
+        boolean priceFresh = !stale(e.evidenceAsOf(), e.now(), policy.maxEvidenceAge());
+        if (priceFresh) {
+            var invalid = invalidated(plan, e);
+            if (invalid.isPresent()) {
+                return decide(plan, EntryAction.EXIT, null, s.units(), q, e, List.of(invalid.get()), null);
+            }
+        }
+        // A freshly checked invalidated thesis closes the position even when other evidence is old.
+        if (e.thesis() == Thesis.INVALIDATED && !stale(e.thesisCheckedAt(), e.now(), policy.maxThesisAge())) {
+            return decide(plan, EntryAction.EXIT, null, s.units(), q, e, List.of("The thesis is invalidated"), null);
         }
         List<String> stale = freshness(e, q);
         if (!stale.isEmpty()) {
@@ -131,8 +152,9 @@ public final class AdaptiveEntryEngine {
             why.add(0, "No addition on stale evidence");
             return decide(plan, EntryAction.HOLD, null, 0, q, e, why, null);
         }
-        if (e.thesis() == Thesis.INVALIDATED) {
-            return decide(plan, EntryAction.EXIT, null, s.units(), q, e, List.of("The thesis is invalidated"), null);
+        if (priceUnknown(plan, e)) {
+            return hold(plan, q, e, "The underlying price is unavailable, so the plan's price boundary cannot be"
+                    + " checked");
         }
         if (s.additionsMade() >= plan.additions().size()) {
             return hold(plan, q, e, "All " + plan.additions().size() + " planned additions are made");
@@ -170,8 +192,13 @@ public final class AdaptiveEntryEngine {
         }
 
         int planned = plan.additions().get(s.additionsMade());
-        int size = Math.min(planned, s.units());
         List<String> notes = new ArrayList<>();
+        int size = Math.min(planned, s.units());
+        if (s.lastFillUnits() < size) {
+            // Additions never grow, measured against what actually filled last, not what was planned.
+            notes.add("Cut to " + s.lastFillUnits() + " units, the size of the last fill");
+            size = s.lastFillUnits();
+        }
         if (q.maxLossPerUnit() == null) {
             return hold(plan, q, e, "Loss is unbounded");
         }
@@ -260,6 +287,11 @@ public final class AdaptiveEntryEngine {
             problems.add("The thesis was not checked within " + policy.maxThesisAge());
         }
         return problems;
+    }
+
+    private static boolean priceUnknown(EntryPlan plan, EntryEvidence e) {
+        return e.underlyingPrice() == null
+                && plan.invalidations().stream().anyMatch(i -> i.type() != Invalidation.Type.DEADLINE);
     }
 
     private static java.util.Optional<String> invalidated(EntryPlan plan, EntryEvidence e) {

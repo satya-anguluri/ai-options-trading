@@ -9,7 +9,9 @@ import java.util.Objects;
  *
  * @param thesisCheckedAt when the thesis was last re-assessed from fresh evidence; averaging down
  *     needs a re-assessment after the last entry, so a lower price alone never triggers one
- * @param evidenceAsOf time of the oldest of the trend, news and volatility inputs
+ * @param underlyingPrice the underlying's price, or {@code null} when unavailable; price boundaries
+ *     are not judged without it
+ * @param evidenceAsOf time of the oldest of the trend, news, volatility and underlying price inputs
  * @param volatilityAcceptable false when implied volatility makes buying now poor value
  * @param earningsBeforeExpiry true when an earnings date falls before expiration
  */

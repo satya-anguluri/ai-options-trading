@@ -1,5 +1,6 @@
 package com.aioptionstrading.entry;
 
+import com.aioptionstrading.risk.Exposure;
 import com.aioptionstrading.risk.KillSwitchState;
 import com.aioptionstrading.risk.RiskState;
 import java.math.BigDecimal;
@@ -44,7 +45,11 @@ public final class EntryReplay {
     private final AdaptiveEntryEngine engine;
     private final Function<Instant, RiskState> risk;
 
-    /** @param risk the account's risk state at each step's time */
+    /**
+     * @param risk the account's risk state at each step's time, without this replay's own fills; the
+     *     replay adds what it has bought as one exposure with its cash committed, so the Capital
+     *     Guardian sees it once
+     */
     public EntryReplay(AdaptiveEntryEngine engine, Function<Instant, RiskState> risk) {
         this.engine = Objects.requireNonNull(engine, "engine");
         this.risk = Objects.requireNonNull(risk, "risk");
@@ -52,14 +57,19 @@ public final class EntryReplay {
 
     public Outcome adaptive(EntryPlan plan, List<Step> path) {
         EntryState state = null;
+        BigDecimal cashSpent = BigDecimal.ZERO;
         List<EntryDecision> trades = new ArrayList<>();
         for (Step step : path) {
             RiskState riskNow = risk.apply(step.evidence().now());
+            if (state != null) {
+                riskNow = riskNow.withPending(held(plan, state, step.quote()), cashSpent);
+            }
             if (state == null) {
                 EntryDecision d = engine.initial(plan, step.evidence(), step.quote(), riskNow, KillSwitchState.ACTIVE);
                 if (d.action() == EntryAction.ENTER) {
                     trades.add(d);
                     state = EntryState.initial(d.units(), step.quote(), step.evidence().now());
+                    cashSpent = cashSpent.add(step.quote().cashPerUnit().multiply(BigDecimal.valueOf(d.units())));
                 }
                 continue;
             }
@@ -67,6 +77,7 @@ public final class EntryReplay {
             if (d.action() == EntryAction.ADD) {
                 trades.add(d);
                 state = state.add(d.units(), step.quote(), step.evidence().now());
+                cashSpent = cashSpent.add(step.quote().cashPerUnit().multiply(BigDecimal.valueOf(d.units())));
             } else if (d.action() == EntryAction.EXIT) {
                 trades.add(d);
                 return new Outcome(state.units(), state.costBasis(), value(step, state.units()), true, trades);
@@ -86,6 +97,14 @@ public final class EntryReplay {
         int units = plan.maxUnits();
         BigDecimal cost = path.get(0).quote().unitPrice().multiply(BigDecimal.valueOf(units));
         return new Outcome(units, cost, value(path.get(path.size() - 1), units), false, List.of());
+    }
+
+    /** What the replay holds so far, as the Guardian sees a position. */
+    private static Exposure held(EntryPlan plan, EntryState state, EntryQuote q) {
+        BigDecimal n = BigDecimal.valueOf(state.units());
+        return new Exposure(plan.underlying(), plan.sector(), plan.correlationGroup(), state.maxLoss(),
+                q.deltaPerUnit().multiply(n), q.vegaPerUnit().multiply(n), q.stressLossPerUnit().multiply(n),
+                plan.positionId());
     }
 
     private static BigDecimal value(Step step, int units) {

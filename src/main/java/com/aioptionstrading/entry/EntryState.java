@@ -14,9 +14,10 @@ import java.util.Objects;
  * @param additionsMade how many planned additions have filled
  * @param lastEntryPrice unit price of the last entry
  * @param lastEntryAt time of the last entry
+ * @param lastFillUnits units the last entry actually filled; the next addition is never larger
  */
 public record EntryState(int units, BigDecimal costBasis, BigDecimal maxLoss, BigDecimal reservedCashUsed,
-        int additionsMade, BigDecimal lastEntryPrice, Instant lastEntryAt) {
+        int additionsMade, BigDecimal lastEntryPrice, Instant lastEntryAt, int lastFillUnits) {
 
     public EntryState {
         Objects.requireNonNull(costBasis, "costBasis");
@@ -24,7 +25,7 @@ public record EntryState(int units, BigDecimal costBasis, BigDecimal maxLoss, Bi
         Objects.requireNonNull(reservedCashUsed, "reservedCashUsed");
         Objects.requireNonNull(lastEntryPrice, "lastEntryPrice");
         Objects.requireNonNull(lastEntryAt, "lastEntryAt");
-        if (units <= 0 || additionsMade < 0) {
+        if (units <= 0 || additionsMade < 0 || lastFillUnits <= 0 || lastFillUnits > units) {
             throw new IllegalArgumentException("A started position holds at least one unit");
         }
     }
@@ -33,7 +34,7 @@ public record EntryState(int units, BigDecimal costBasis, BigDecimal maxLoss, Bi
     public static EntryState initial(int units, EntryQuote quote, Instant at) {
         BigDecimal n = BigDecimal.valueOf(units);
         return new EntryState(units, quote.unitPrice().multiply(n), quote.maxLossPerUnit().multiply(n),
-                BigDecimal.ZERO, 0, quote.unitPrice(), at);
+                BigDecimal.ZERO, 0, quote.unitPrice(), at, units);
     }
 
     /** After an addition fills. */
@@ -41,7 +42,7 @@ public record EntryState(int units, BigDecimal costBasis, BigDecimal maxLoss, Bi
         BigDecimal n = BigDecimal.valueOf(added);
         return new EntryState(units + added, costBasis.add(quote.unitPrice().multiply(n)),
                 maxLoss.add(quote.maxLossPerUnit().multiply(n)), reservedCashUsed.add(quote.cashPerUnit().multiply(n)),
-                additionsMade + 1, quote.unitPrice(), at);
+                additionsMade + 1, quote.unitPrice(), at, added);
     }
 
     public BigDecimal averageCost() {

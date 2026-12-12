@@ -51,7 +51,7 @@ class EntryDecisionServiceTest {
         EntryQuote q = quote("200", NOW);
         EntryDecision d = ENGINE.initial(plan(), e, q, flat(NOW), KillSwitchState.ACTIVE);
 
-        EntryDecisionRecord r = entries.record(account, d, e, q, null);
+        EntryDecisionRecord r = entries.record(account, d, e, q, null, flat(NOW), KillSwitchState.ACTIVE);
 
         assertThat(r.getAction()).isEqualTo(EntryAction.ENTER);
         assertThat(r.getUnits()).isEqualTo(4);
@@ -59,7 +59,9 @@ class EntryDecisionServiceTest {
         assertThat(r.getStrategyVersion()).isEqualTo("bull-call-spread@1");
         assertThat(r.getPolicyVersion()).isEqualTo("entry-v1");
         assertThat(r.getInputsJson()).contains("\"thesis\":\"VALID\"").contains("\"unitPrice\":200")
-                .contains("\"underlyingPrice\":102");
+                .contains("\"underlyingPrice\":102").contains("\"risk\":{").contains("\"equity\":100000")
+                .contains("\"killSwitch\":\"ACTIVE\"").contains("\"verdict\":{")
+                .contains("\"status\":\"APPROVED\"");
         assertThat(entries.history(account, "pos-xyz")).hasSize(1);
     }
 
@@ -70,7 +72,8 @@ class EntryDecisionServiceTest {
         entries.createPlan(account, plan());
         EntryDecision d = ENGINE.initial(plan(), evidence(NOW), quote("200", NOW), flat(NOW), KillSwitchState.ACTIVE);
 
-        assertThatThrownBy(() -> entries.record(other, d, evidence(NOW), quote("200", NOW), null))
+        assertThatThrownBy(() -> entries.record(other, d, evidence(NOW), quote("200", NOW), null, flat(NOW),
+                KillSwitchState.ACTIVE))
                 .isInstanceOf(NotFoundException.class);
         assertThatThrownBy(() -> entries.plan(other, "pos-xyz")).isInstanceOf(NotFoundException.class);
     }

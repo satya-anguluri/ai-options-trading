@@ -7,6 +7,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import com.aioptionstrading.risk.KillSwitchState;
+import com.aioptionstrading.risk.RiskState;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -47,12 +49,13 @@ public class EntryDecisionService {
     }
 
     /**
-     * Records a decision with the evidence, quote and state it was made from. The plan must exist and
-     * the decision must be for its position.
+     * Records a decision with every input it was made from: evidence, quote, position state, the
+     * account's risk state and kill-switch mode, and the Capital Guardian's full verdict. The plan
+     * must exist and the decision must be for its position.
      */
     @Transactional
     public EntryDecisionRecord record(long accountId, EntryDecision decision, EntryEvidence evidence,
-            EntryQuote quote, EntryState state) {
+            EntryQuote quote, EntryState state, RiskState risk, KillSwitchState killSwitch) {
         EntryPlanRecord plan = planRecord(accountId, decision.positionId());
         if (!plan.getStrategyVersion().equals(decision.strategyVersion())) {
             throw new IllegalArgumentException("Decision is for strategy " + decision.strategyVersion()
@@ -62,7 +65,9 @@ public class EntryDecisionService {
         inputs.put("evidence", evidence);
         inputs.put("quote", quote);
         inputs.put("state", state);
-        inputs.put("verdictReasons", decision.verdict() == null ? List.of() : decision.verdict().reasons());
+        inputs.put("risk", risk);
+        inputs.put("killSwitch", killSwitch);
+        inputs.put("verdict", decision.verdict());
         return decisions.save(new EntryDecisionRecord(accountId, plan.getId(), decision, write(inputs)));
     }
 
