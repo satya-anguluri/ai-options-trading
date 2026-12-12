@@ -156,3 +156,33 @@ variable "log_retention_days" {
   type        = number
   default     = 30
 }
+
+variable "github_repository" {
+  description = "Optional owner/name of the GitHub repository allowed to deploy this stack through GitHub Actions, such as satya-anguluri/ai-options-trading. When set, an IAM role it can assume through OpenID Connect is created."
+  type        = string
+  default     = null
+}
+
+variable "github_environment" {
+  description = "GitHub environment whose jobs may assume the deploy role. Protect it with required reviewers."
+  type        = string
+  default     = "paper-dev"
+}
+
+variable "create_github_oidc_provider" {
+  description = "Create the account's GitHub OpenID Connect provider. Set false when the account already has one."
+  type        = bool
+  default     = true
+}
+
+variable "terraform_state_bucket" {
+  description = "S3 bucket holding this stack's Terraform state; the GitHub deploy role may read and write it."
+  type        = string
+  default     = null
+}
+
+variable "terraform_lock_table" {
+  description = "DynamoDB table locking this stack's Terraform state; the GitHub deploy role may use it."
+  type        = string
+  default     = null
+}

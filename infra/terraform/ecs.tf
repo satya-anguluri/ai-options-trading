@@ -25,8 +25,9 @@ data "aws_iam_policy_document" "ecs_tasks_assume" {
 
 # Execution role: lets ECS pull the image, write logs and read exactly the secrets below.
 resource "aws_iam_role" "execution" {
-  name               = "${local.name}-execution"
-  assume_role_policy = data.aws_iam_policy_document.ecs_tasks_assume.json
+  name                 = "${local.name}-execution"
+  assume_role_policy   = data.aws_iam_policy_document.ecs_tasks_assume.json
+  permissions_boundary = local.app_boundary_arn
 }
 
 resource "aws_iam_role_policy_attachment" "execution_managed" {
@@ -36,13 +37,8 @@ resource "aws_iam_role_policy_attachment" "execution_managed" {
 
 data "aws_iam_policy_document" "execution_secrets" {
   statement {
-    actions = ["secretsmanager:GetSecretValue"]
-    resources = compact([
-      aws_db_instance.this.master_user_secret[0].secret_arn,
-      var.paper_broker_secret_arn,
-      var.api_bootstrap_secret_arn,
-      var.option_omega_secret_arn,
-    ])
+    actions   = ["secretsmanager:GetSecretValue"]
+    resources = local.app_secret_arns
   }
 }
 
@@ -54,12 +50,20 @@ resource "aws_iam_role_policy" "execution_secrets" {
 
 # Task role: the application's own AWS permissions. Empty until a story needs one (least privilege).
 resource "aws_iam_role" "task" {
-  name               = "${local.name}-task"
-  assume_role_policy = data.aws_iam_policy_document.ecs_tasks_assume.json
+  name                 = "${local.name}-task"
+  assume_role_policy   = data.aws_iam_policy_document.ecs_tasks_assume.json
+  permissions_boundary = local.app_boundary_arn
 }
 
 locals {
   db_secret_arn = aws_db_instance.this.master_user_secret[0].secret_arn
+
+  app_secret_arns = compact([
+    local.db_secret_arn,
+    var.paper_broker_secret_arn,
+    var.api_bootstrap_secret_arn,
+    var.option_omega_secret_arn,
+  ])
 
   base_secrets = [
     { name = "DB_USERNAME", valueFrom = "${local.db_secret_arn}:username::" },

@@ -18,6 +18,7 @@ internet ──443──> ALB (public subnets, allowed CIDRs only, TLS 1.2+/1.3)
 | `ecs.tf` | Cluster with Container Insights, task definition (non-root, secrets injected from Secrets Manager), service with deployment circuit breaker and automatic rollback |
 | `alb.tf` | HTTPS-only listener, readiness health check on `/actuator/health/readiness` |
 | `dns.tf` | Optional: a DNS-validated ACM certificate for `domain_name` and an alias record to the load balancer |
+| `github_deploy.tf` | Optional: the role GitHub Actions assumes through OpenID Connect to deploy, with no AWS keys stored in GitHub |
 | `monitoring.tf` | SNS alarm topic and alarms for unhealthy targets, 5xx errors, app CPU, DB CPU and DB free storage |
 
 ## Deploy
@@ -55,6 +56,40 @@ terraform apply -var-file=environments/paper.tfvars
 
 To ship a new version, push the image to the ECR repository (`ecr_repository_url` output), set
 `container_image` to the new digest and apply. Flyway migrates the database on startup.
+
+### Deploying from GitHub Actions
+
+`.github/workflows/deploy.yml` builds the image for each commit on `main` that passed CI, pushes it
+and applies this stack with it. It plans with the same `paper.tfvars` you use, read from the state
+bucket, and changes only `container_image`. Set it up once:
+
+1. Add to `paper.tfvars` and apply from your machine:
+   `github_repository = "<owner>/<repo>"`, `terraform_state_bucket` and `terraform_lock_table`
+   (the names in your backend config). This creates the deploy role and the app permissions
+   boundary; note the `github_deploy_role_arn` output. Set `create_github_oidc_provider = false`
+   if the account already has a GitHub OpenID Connect provider.
+2. Upload the settings next to the state:
+   `aws s3 cp environments/paper.tfvars s3://<state bucket>/ai-options-trading/paper-dev/paper.tfvars`.
+   Upload it again whenever you change it. It holds no secrets, only secret ARNs.
+3. In GitHub, **Settings → Environments → New environment** `paper-dev`. Add yourself under
+   **Required reviewers**, and limit deployment branches to `main`. Only jobs in this environment can
+   assume the role, and each one waits for your approval.
+4. Add these environment variables to `paper-dev` (variables, not secrets):
+   `AWS_DEPLOY_ROLE_ARN`, `TF_STATE_BUCKET` and `TF_LOCK_TABLE`.
+5. Add the repository variable `DEPLOY_ENABLED` = `true`.
+
+A plan that would replace or delete anything other than the task definition stops the run; start
+the workflow by hand with **allow_replacements** when that is intended. A release that ECS rolls
+back fails the run. The logs are public on a public repository, so the workflow prints only plan
+and apply summaries and masks addresses and email addresses from the settings.
+
+The deploy role cannot change itself, and every role it creates or gives permissions to must carry
+the app permissions boundary, which allows only pulling the image, writing logs and reading the
+app's secrets. So a change to the deploy role, the boundary or the list of secrets is applied from
+your machine; a GitHub run that includes one fails with an access error.
+
+Once GitHub deploys, apply from your machine with the image that is live, so you don't roll the
+app back: `terraform plan -var-file=environments/paper.tfvars -var "container_image=$(terraform output -raw container_image)" -out=tfplan`.
 
 ### Option Omega
 

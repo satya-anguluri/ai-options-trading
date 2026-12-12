@@ -1,0 +1,197 @@
+name: Deploy
+
+# Builds the image for a commit on main that passed CI and applies the paper-dev stack with it.
+# Runs only once the repository variable DEPLOY_ENABLED is "true", and each run waits for approval
+# when the paper-dev environment has required reviewers (see infra/terraform/README.md).
+# The repository is public, so its logs are too: only plan and apply summaries are printed.
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      allow_replacements:
+        description: Allow a plan that replaces or deletes resources other than the task definition
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy-paper-dev
+  cancel-in-progress: false
+
+jobs:
+  # CI for an older commit can finish after a newer one, so an automatic run deploys only the commit
+  # that is still at the tip of main. Deploying an older commit on purpose is a manual run.
+  latest:
+    name: Check the commit is the latest on main
+    if: >-
+      vars.DEPLOY_ENABLED == 'true' && (
+        github.event_name == 'workflow_dispatch' || (
+          github.event.workflow_run.conclusion == 'success' &&
+          github.event.workflow_run.event == 'push' &&
+          github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-latest
+    outputs:
+      current: ${{ steps.check.outputs.current }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then echo "current=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          tip=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          if [ "$tip" = "$COMMIT" ]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "current=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Skipping $COMMIT because main has moved on to $tip"
+          fi
+
+  deploy:
+    name: Deploy to paper-dev
+    needs: latest
+    if: needs.latest.outputs.current == 'true'
+    runs-on: ubuntu-latest
+    environment: paper-dev
+    env:
+      AWS_REGION: us-east-1
+      REPOSITORY: ai-options-trading-paper-dev
+      COMMIT: ${{ github.event.workflow_run.head_sha || github.sha }}
+      STATE_PREFIX: ai-options-trading/paper-dev
+      TF_IN_AUTOMATION: "1"
+      TF_INPUT: "0"
+    defaults:
+      run:
+        working-directory: infra/terraform
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.COMMIT }}
+
+      - name: Settings
+        env:
+          TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+          TF_LOCK_TABLE: ${{ vars.TF_LOCK_TABLE }}
+        run: |
+          for v in TF_STATE_BUCKET TF_LOCK_TABLE; do
+            if [ -z "${!v}" ]; then echo "::error::Set the $v variable on the paper-dev environment"; exit 1; fi
+          done
+          {
+            echo "TF_STATE_BUCKET=$TF_STATE_BUCKET"
+            echo "TF_LOCK_TABLE=$TF_LOCK_TABLE"
+          } >> "$GITHUB_ENV"
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: us-east-1
+          mask-aws-account-id: true
+
+      # The stack's settings are the same paper.tfvars you apply from your machine, kept beside the
+      # state, so both ways of deploying plan with the same inputs and only the image differs.
+      - name: Load the stack settings
+        run: |
+          aws s3 cp --only-show-errors "s3://$TF_STATE_BUCKET/$STATE_PREFIX/paper.tfvars" stack.tfvars || {
+            echo "::error::Upload your paper.tfvars to s3://<state bucket>/$STATE_PREFIX/paper.tfvars (see infra/terraform/README.md)"
+            exit 1
+          }
+          # Keep addresses and the alarm email out of the public log.
+          for value in $(grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+' stack.tfvars | sort -u); do
+            echo "::add-mask::$value"
+          done
+          if ! grep -qE '^[[:space:]]*environment[[:space:]]*=[[:space:]]*"paper-dev"' stack.tfvars; then
+            echo "::error::The uploaded settings are not for paper-dev"
+            exit 1
+          fi
+          echo "Settings loaded"
+
+      - name: Sign in to the image registry
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push the image
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+        run: |
+          image="$REGISTRY/$REPOSITORY"
+          if aws ecr describe-images --repository-name "$REPOSITORY" --image-ids "imageTag=$COMMIT" > /dev/null 2>&1; then
+            echo "Image for $COMMIT already pushed"
+          else
+            docker build -t "$image:$COMMIT" ../..
+            docker push "$image:$COMMIT" > /dev/null
+          fi
+          digest=$(aws ecr describe-images --repository-name "$REPOSITORY" --image-ids "imageTag=$COMMIT" \
+            --query 'imageDetails[0].imageDigest' --output text)
+          echo "IMAGE=$image@$digest" >> "$GITHUB_ENV"
+          echo "Image $digest"
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+
+      - name: Init
+        run: |
+          terraform init -no-color \
+            -backend-config="bucket=$TF_STATE_BUCKET" \
+            -backend-config="key=$STATE_PREFIX/terraform.tfstate" \
+            -backend-config="region=$AWS_REGION" \
+            -backend-config="dynamodb_table=$TF_LOCK_TABLE" \
+            -backend-config="encrypt=true" > init.log 2>&1 || { tail -n 20 init.log; exit 1; }
+          echo "Initialized"
+
+      - name: Plan
+        env:
+          ALLOW_REPLACEMENTS: ${{ inputs.allow_replacements || false }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Check again: a newer commit may have landed while this run waited for approval.
+          if [ "$GITHUB_EVENT_NAME" = "workflow_run" ] &&
+            [ "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" != "$COMMIT" ]; then
+            echo "::error::main has moved on since this run started, so it stops without deploying"
+            exit 1
+          fi
+          terraform plan -no-color -var-file=stack.tfvars -var "container_image=$IMAGE" -out=tfplan \
+            > plan.log 2>&1 || { grep -E '^(Error|│)' plan.log; exit 1; }
+          grep -E '^(Plan:|No changes)' plan.log
+          terraform show -json tfplan > plan.json
+          # Updating the image replaces the task definition; anything else being removed needs a
+          # deliberate run with allow_replacements.
+          removed=$(jq -r '[.resource_changes[]
+            | select(.change.actions | index("delete"))
+            | select(.type != "aws_ecs_task_definition") | .address] | join(", ")' plan.json)
+          if [ -n "$removed" ] && [ "$ALLOW_REPLACEMENTS" != "true" ]; then
+            echo "::error::This plan replaces or deletes: $removed. Run the workflow by hand with allow_replacements if that is intended."
+            exit 1
+          fi
+
+      - name: Apply
+        run: |
+          terraform apply -no-color tfplan > apply.log 2>&1 || { grep -E '^(Error|│)' apply.log; exit 1; }
+          grep -E '^Apply complete' apply.log
+
+      - name: Wait for the release to finish
+        run: |
+          cluster=$(terraform output -raw ecs_cluster_name)
+          service=$(terraform output -raw ecs_service_name)
+          expected=$(terraform output -raw task_definition_arn)
+          aws ecs wait services-stable --cluster "$cluster" --services "$service"
+          # A release that fails its health checks is rolled back, and the service is then stable on
+          # the previous revision, so check which revision it settled on.
+          for _ in $(seq 1 30); do
+            read -r running rollout < <(aws ecs describe-services --cluster "$cluster" --services "$service" \
+              --query 'services[0].deployments[?status==`PRIMARY`]|[0].[taskDefinition,rolloutState]' --output text)
+            [ "$rollout" = "IN_PROGRESS" ] || break
+            sleep 10
+          done
+          if [ "$running" != "$expected" ] || [ "$rollout" != "COMPLETED" ]; then
+            echo "::error::The release did not finish (rollout $rollout). ECS may have rolled it back; check the service events."
+            exit 1
+          fi
+          echo "Release is live"
