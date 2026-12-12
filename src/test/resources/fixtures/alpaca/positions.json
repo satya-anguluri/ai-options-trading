@@ -1,0 +1,42 @@
+[
+  {
+    "asset_id": "b0b6dd9d-0000-4000-8000-00000000b001",
+    "symbol": "AAPL",
+    "exchange": "NASDAQ",
+    "asset_class": "us_equity",
+    "avg_entry_price": "190.10",
+    "qty": "200.5",
+    "qty_available": "200.5",
+    "side": "long",
+    "market_value": "39098.00",
+    "cost_basis": "38115.05",
+    "current_price": "195.00",
+    "lastday_price": "194.00",
+    "change_today": "0.0052",
+    "unrealized_pl": "982.95",
+    "unrealized_plpc": "0.0258",
+    "unrealized_intraday_pl": "200.50",
+    "unrealized_intraday_plpc": "0.0051",
+    "asset_marginable": true
+  },
+  {
+    "asset_id": "c1c7ee0e-0000-4000-8000-00000000c001",
+    "symbol": "AAPL270115C00200000",
+    "exchange": "",
+    "asset_class": "us_option",
+    "avg_entry_price": "6.40",
+    "qty": "-2",
+    "qty_available": "-2",
+    "side": "short",
+    "market_value": "-1300.00",
+    "cost_basis": "-1280.00",
+    "current_price": "6.50",
+    "lastday_price": "6.30",
+    "change_today": "0.0317",
+    "unrealized_pl": "-20.00",
+    "unrealized_plpc": "-0.0156",
+    "unrealized_intraday_pl": "-40.00",
+    "unrealized_intraday_plpc": "-0.0317",
+    "asset_marginable": false
+  }
+]
