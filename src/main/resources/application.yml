@@ -89,3 +89,8 @@ integrations:
   # TRADING_PAPER_BROKER_SECRET keys, and refuses to start in a LIVE runtime.
   alpaca:
     enabled: ${ALPACA_ENABLED:false}
+
+# API access. Every API call needs a bearer token. To create the first admin, set this to the
+# SHA-256 (hex) of a token you generated; the token itself never goes in config. See docs/security.md.
+security:
+  bootstrap-admin-token-sha256: ${SECURITY_BOOTSTRAP_ADMIN_TOKEN_SHA256:}
