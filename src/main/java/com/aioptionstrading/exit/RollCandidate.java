@@ -5,6 +5,8 @@ import com.aioptionstrading.market.OccSymbol;
 import com.aioptionstrading.risk.TradeProposal;
 import com.aioptionstrading.strategy.evaluation.Holding;
 import java.math.BigDecimal;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -16,7 +18,8 @@ import java.util.Objects;
  * in the underlying afterwards, so the steps between can be checked for uncovered legs.
  *
  * @param cash cash available for the steps
- * @param buyPriceLimits highest price per share each buy may pay
+ * @param buyPriceLimits highest price per share each buy may pay; the {@code null} key is the price
+ *     limit for shares
  */
 public record RollCandidate(Kind kind, String description, List<Holding> target, BigDecimal cash,
         Map<OccSymbol, BigDecimal> buyPriceLimits, TradeProposal proposal) {
@@ -32,6 +35,8 @@ public record RollCandidate(Kind kind, String description, List<Holding> target,
             throw new IllegalArgumentException("A roll or transformation is checked as a ROLL proposal");
         }
         target = List.copyOf(target);
-        buyPriceLimits = buyPriceLimits == null ? Map.of() : Map.copyOf(buyPriceLimits);
+        // Not Map.copyOf: the null key carries the share price limit, and Map.copyOf rejects it.
+        buyPriceLimits = buyPriceLimits == null ? Map.of()
+                : Collections.unmodifiableMap(new HashMap<>(buyPriceLimits));
     }
 }

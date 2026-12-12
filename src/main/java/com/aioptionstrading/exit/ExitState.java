@@ -17,8 +17,9 @@ public record ExitState(BigDecimal highWaterGain, int unitsAtStart) {
         }
     }
 
+    /** Before any fresh quote: no best gain yet, so nothing seen only on a stale quote can count. */
     public static ExitState start(ManagedPosition position) {
-        return new ExitState(position.gainPerUnit().max(BigDecimal.ZERO), position.units());
+        return new ExitState(BigDecimal.ZERO, position.units());
     }
 
     ExitState observe(BigDecimal gain) {

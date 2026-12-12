@@ -22,6 +22,7 @@ import com.aioptionstrading.exit.ExitContext.Trend;
 import com.aioptionstrading.risk.KillSwitchState;
 import com.aioptionstrading.risk.RiskVerdict;
 import com.aioptionstrading.strategy.evaluation.Holding;
+import com.aioptionstrading.strategy.evaluation.PositionGreeks;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.LocalDate;
@@ -268,6 +269,91 @@ class AdaptiveExitEngineTest {
                 null);
         assertThat(turned.action()).isEqualTo(ExitAction.TRANSFORM);
         assertThat(turned.plan().steps()).isNotEmpty();
+    }
+
+    @Test
+    void aStaleQuoteNeverSetsTheBestGain() {
+        ManagedPosition staleHigh = spread(1, "200", FEB, List.of(), NOW.minus(Duration.ofMinutes(5)));
+
+        ExitDecision deferred = ENGINE.evaluate(staleHigh, supportive().build(), null);
+        ExitDecision fresh = ENGINE.evaluate(spread(1, "80"), supportive().build(), deferred.nextState());
+
+        assertThat(deferred.action()).isEqualTo(ExitAction.DEFER);
+        assertThat(deferred.nextState().highWaterGain()).isEqualByComparingTo("0");
+        // Judged against a $200 best seen only on the stale quote, +$80 would have been a trailing exit.
+        assertThat(fresh.action()).isEqualTo(ExitAction.HOLD);
+        assertThat(fresh.nextState().highWaterGain()).isEqualByComparingTo("80");
+    }
+
+    @Test
+    void aWinnerOnlyRunsPastItsTargetUnderAnActiveTrailingStop() {
+        // $450 at risk for at most $50: a $30 gain is 60% of the maximum but below the $135 trailing activation.
+        ManagedPosition lowReturn = new ManagedPosition("pos-2", "XYZ", "Tech", "megacap", 1, new BigDecimal("450"),
+                new BigDecimal("480"), new BigDecimal("50"), new BigDecimal("450"), FEB,
+                new PositionGreeks(new BigDecimal("30"), BigDecimal.ONE, new BigDecimal("-2"), BigDecimal.ONE, false),
+                List.of(), List.of(), NOW);
+
+        ExitDecision d = ENGINE.evaluate(lowReturn, supportive().build(), null);
+
+        assertThat(d.trailingStopGain()).isNull();
+        assertThat(d.action()).isEqualTo(ExitAction.PROFIT_EXIT);
+        assertThat(d.reasons()).anyMatch(r -> r.contains("No trailing stop is active yet"));
+    }
+
+    @Test
+    void staleEvidenceNeverSellsPartOrTransforms() {
+        RollCandidate toMarch = new RollCandidate(RollCandidate.Kind.TRANSFORM, "the March 100/105 call spread",
+                List.of(Holding.contracts(LONG_MAR, 4), Holding.contracts(SHORT_MAR, -4)), new BigDecimal("100000"),
+                Map.of(LONG_MAR, new BigDecimal("4.00")), spreadProposal(4));
+        ExitContext stale = supportive().evidenceAsOf(NOW.minus(Duration.ofHours(2))).candidate(toMarch)
+                .riskState(flat()).build();
+
+        ExitDecision transform = ENGINE.evaluate(spread(4, "20"), stale, null);
+        ExitDecision partial = ENGINE.evaluate(spread(4, "100"), stale, null);
+
+        assertThat(transform.action()).isEqualTo(ExitAction.HOLD);
+        assertThat(partial.action()).isEqualTo(ExitAction.HOLD);
+        assertThat(ENGINE.evaluate(spread(4, "100"), supportive().build(), null).action())
+                .isEqualTo(ExitAction.PARTIAL_SALE);
+    }
+
+    @Test
+    void aReplacementMustBeForThisUnderlyingAndTheUnitsItHolds() {
+        ManagedPosition expiring = spread(4, "20", LocalDate.parse("2027-01-08"), List.of(), NOW);
+        RollCandidate oneUnitProposal = new RollCandidate(RollCandidate.Kind.ROLL, "twenty March spreads",
+                List.of(Holding.contracts(LONG_MAR, 20), Holding.contracts(SHORT_MAR, -20)), new BigDecimal("100000"),
+                Map.of(LONG_MAR, new BigDecimal("4.00")), spreadProposal(1));
+        RollCandidate otherUnderlying = new RollCandidate(RollCandidate.Kind.ROLL, "a spread across two names",
+                List.of(Holding.contracts(LONG_MAR, 4),
+                        Holding.contracts(com.aioptionstrading.market.OccSymbol.parse("ABC270319C00105000"), -4)),
+                new BigDecimal("100000"), Map.of(LONG_MAR, new BigDecimal("4.00")), spreadProposal(4));
+
+        ExitDecision units = ENGINE.evaluate(expiring, supportive().candidate(oneUnitProposal).riskState(flat()).build(),
+                null);
+        ExitDecision mixed = ENGINE.evaluate(expiring, supportive().candidate(otherUnderlying).riskState(flat()).build(),
+                null);
+
+        assertThat(units.action()).isEqualTo(ExitAction.EXPIRY_EXIT);
+        assertThat(units.reasons()).anyMatch(r -> r.contains("for 1 units but the new position holds 20"));
+        assertThat(mixed.action()).isEqualTo(ExitAction.EXPIRY_EXIT);
+        assertThat(mixed.reasons()).anyMatch(r -> r.contains("is not in XYZ"));
+    }
+
+    @Test
+    void aReplacementThatBuysSharesIsChecked() {
+        // Into a covered call: buy 400 shares at up to $102, close the spread, sell 4 March 105 calls.
+        java.util.Map<com.aioptionstrading.market.OccSymbol, BigDecimal> limits = new java.util.HashMap<>();
+        limits.put(null, new BigDecimal("102"));
+        RollCandidate coveredCall = new RollCandidate(RollCandidate.Kind.TRANSFORM, "a covered call",
+                List.of(Holding.shares(400), Holding.contracts(SHORT_MAR, -4)), new BigDecimal("100000"), limits,
+                spreadProposal(4));
+
+        ExitDecision d = ENGINE.evaluate(spread(4, "20"), neutral().candidate(coveredCall).riskState(flat()).build(),
+                null);
+
+        assertThat(d.action()).isEqualTo(ExitAction.TRANSFORM);
+        assertThat(d.replacement()).isEqualTo(coveredCall);
+        assertThat(coveredCall.buyPriceLimits()).containsEntry(null, new BigDecimal("102"));
     }
 
     @Test

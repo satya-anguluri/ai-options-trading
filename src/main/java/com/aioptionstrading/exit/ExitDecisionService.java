@@ -2,7 +2,12 @@ package com.aioptionstrading.exit;
 
 import com.aioptionstrading.account.AccountService;
 import com.aioptionstrading.common.NotFoundException;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Clock;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.stereotype.Service;
@@ -24,13 +29,15 @@ public class ExitDecisionService {
     private final ExitPositionStateRepository states;
     private final AccountService accounts;
     private final Clock clock;
+    private final ObjectMapper json;
 
     public ExitDecisionService(ExitDecisionRepository decisions, ExitPositionStateRepository states,
-            AccountService accounts, Clock clock) {
+            AccountService accounts, Clock clock, ObjectMapper json) {
         this.decisions = decisions;
         this.states = states;
         this.accounts = accounts;
         this.clock = clock;
+        this.json = json;
     }
 
     @Transactional(readOnly = true)
@@ -69,7 +76,39 @@ public class ExitDecisionService {
         }
         // The attempt number keeps a retry on the same quote, after a cancel, distinct from the first try.
         int attempt = decisions.findByAccountIdAndPositionKeyOrderByIdAsc(accountId, decision.positionId()).size() + 1;
-        return Optional.of(decisions.save(new ExitDecisionRecord(accountId, decision, attempt)));
+        return Optional.of(decisions.save(new ExitDecisionRecord(accountId, decision, attempt, replacement(decision))));
+    }
+
+    private String replacement(ExitDecision decision) {
+        RollCandidate c = decision.replacement();
+        if (c == null) {
+            return null;
+        }
+        Map<String, Object> candidate = new LinkedHashMap<>();
+        candidate.put("kind", c.kind());
+        candidate.put("description", c.description());
+        candidate.put("target", c.target());
+        candidate.put("cash", c.cash());
+        // A list, not a map: the share limit's key is null, which JSON objects cannot hold.
+        List<Map<String, Object>> limits = new ArrayList<>();
+        c.buyPriceLimits().forEach((option, limit) -> {
+            Map<String, Object> l = new LinkedHashMap<>();
+            l.put("option", option);
+            l.put("limit", limit);
+            limits.add(l);
+        });
+        limits.sort(java.util.Comparator.comparing(l -> String.valueOf(l.get("option"))));
+        candidate.put("buyPriceLimits", limits);
+        candidate.put("proposal", c.proposal());
+        Map<String, Object> all = new LinkedHashMap<>();
+        all.put("candidate", candidate);
+        all.put("plan", decision.plan());
+        all.put("verdict", decision.verdict());
+        try {
+            return json.writeValueAsString(all);
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("Could not record the replacement for " + decision.positionId(), e);
+        }
     }
 
     @Transactional
@@ -100,6 +139,9 @@ public class ExitDecisionService {
 
     private ExitDecisionRecord move(long accountId, long exitId, ExitDecisionRecord.Status to, String clientOrderId,
             String note) {
+        // The same lock as record(): a fill and a cancel arriving together are applied one after the other,
+        // and the second sees the first's status.
+        accounts.lock(accountId);
         ExitDecisionRecord record = decisions.findByIdAndAccountId(exitId, accountId)
                 .orElseThrow(() -> new NotFoundException("Exit " + exitId + " not found for account " + accountId));
         record.move(to, clientOrderId, note, clock.instant());

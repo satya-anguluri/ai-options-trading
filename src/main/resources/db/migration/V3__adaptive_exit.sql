@@ -12,6 +12,8 @@ CREATE TABLE exit_decisions (
     gain_per_unit      DECIMAL(19,4) NOT NULL,
     trailing_stop_gain DECIMAL(19,4) NULL,
     reasons            TEXT          NOT NULL,
+    -- For a roll or transformation: the checked candidate, step plan and Guardian verdict, as JSON.
+    replacement        TEXT          NULL,
     policy_version     VARCHAR(40)   NOT NULL,
     status             VARCHAR(12)   NOT NULL,
     client_order_id    VARCHAR(64)   NULL,

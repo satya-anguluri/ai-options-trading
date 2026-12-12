@@ -22,6 +22,7 @@ import java.util.Objects;
  * @param nextState what to remember for the next evaluation
  * @param plan the checked steps of a roll or transformation, otherwise {@code null}
  * @param verdict the Capital Guardian's verdict on a roll or transformation, otherwise {@code null}
+ * @param replacement the roll or transformation that was checked, otherwise {@code null}
  */
 public record ExitDecision(
         String positionId,
@@ -33,6 +34,7 @@ public record ExitDecision(
         ExitState nextState,
         TransformationValidator.Plan plan,
         RiskVerdict verdict,
+        RollCandidate replacement,
         String policyVersion,
         Instant quotedAt,
         Instant decidedAt) {

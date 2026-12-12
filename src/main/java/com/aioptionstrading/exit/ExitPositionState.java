@@ -63,8 +63,12 @@ public class ExitPositionState {
         update(state, at);
     }
 
+    /**
+     * Keeps the higher of the stored and the new best gain, so an evaluation that read an older
+     * state and records late never lowers trailing protection.
+     */
     void update(ExitState state, Instant at) {
-        highWaterGain = state.highWaterGain();
+        highWaterGain = highWaterGain == null ? state.highWaterGain() : highWaterGain.max(state.highWaterGain());
         unitsAtStart = state.unitsAtStart();
         updatedAt = at;
     }

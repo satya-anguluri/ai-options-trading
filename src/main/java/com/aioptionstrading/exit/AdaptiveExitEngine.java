@@ -30,18 +30,20 @@ import java.util.Objects;
  *       position is rolled when a checked roll is offered and approved, and closed otherwise.
  *   <li>Once the best gain passes the trailing activation, giving back more than the allowed share
  *       of it closes the position. The allowance tightens when the trend or thesis turn.
- *   <li>A position with bounded profit closes at the profit target, unless the thesis is valid, the
- *       trend is with it, there is no adverse news, the evidence is fresh, it is not near expiry and
- *       recorded evidence (when given) favours holding: then it runs under trailing protection until
- *       the full-capture level.
- *   <li>A multi-unit position sells part once at the partial level.
- *   <li>A transformation offered while the trend or thesis no longer fully support the trade is
- *       taken when the steps are safe and the Capital Guardian approves the new position.
+ *   <li>A position with bounded profit closes at the profit target, unless a trailing stop is
+ *       already active, the thesis is valid, the trend is with it, there is no adverse news, the
+ *       evidence is fresh, it is not near expiry and recorded evidence (when given) favours holding:
+ *       then it runs under trailing protection until the full-capture level.
+ *   <li>On fresh evidence, a multi-unit position sells part once at the partial level.
+ *   <li>On fresh evidence, a transformation offered while the trend or thesis no longer fully
+ *       support the trade is taken when it is for this underlying and the same number of units, the
+ *       steps are safe and the Capital Guardian approves the new position.
  *   <li>Otherwise it holds.
  * </ol>
  *
  * <p>Thesis, trend and news evidence older than the policy allows is treated as unknown, so only
- * the mechanical rules (loss, expiry, assignment, trailing, profit target) can act.
+ * the mechanical rules (loss, expiry, assignment, trailing, profit target) can act: no partial sale
+ * and no transformation. The best gain is only ever taken from a fresh quote.
  */
 public final class AdaptiveExitEngine {
 
@@ -118,7 +120,7 @@ public final class AdaptiveExitEngine {
                 return exit(p, c, ExitAction.PROFIT_EXIT, trailingStop, next, notes, pct(capture)
                         + " of the maximum profit is taken, at or above " + pct(policy.fullCapture()));
             }
-            List<String> blockers = runBlockers(c, thesis, trend, evidenceFresh);
+            List<String> blockers = runBlockers(c, thesis, trend, evidenceFresh, trailingStop);
             if (!blockers.isEmpty()) {
                 List<String> why = new ArrayList<>(notes);
                 why.add(pct(capture) + " of the maximum profit reached the " + pct(policy.profitTarget()) + " target");
@@ -129,7 +131,8 @@ public final class AdaptiveExitEngine {
                     + pct(policy.fullCapture()) + " under trailing protection");
         }
 
-        if (p.units() >= 2 && p.units() == next.unitsAtStart() && ror.compareTo(policy.partialAt()) >= 0) {
+        if (evidenceFresh && p.units() >= 2 && p.units() == next.unitsAtStart()
+                && ror.compareTo(policy.partialAt()) >= 0) {
             int sell = BigDecimal.valueOf(p.units()).multiply(policy.partialFraction())
                     .setScale(0, RoundingMode.FLOOR).intValue();
             sell = Math.min(Math.max(sell, 1), p.units() - 1);
@@ -139,7 +142,7 @@ public final class AdaptiveExitEngine {
             return decide(p, c, ExitAction.PARTIAL_SALE, sell, trailingStop, next, why, null, null);
         }
 
-        if (c.candidate() != null && c.candidate().kind() == RollCandidate.Kind.TRANSFORM
+        if (evidenceFresh && c.candidate() != null && c.candidate().kind() == RollCandidate.Kind.TRANSFORM
                 && (thesis != Thesis.VALID || trend != Trend.WITH)) {
             ExitDecision transform = replacement(p, c, RollCandidate.Kind.TRANSFORM, trailingStop, next, notes,
                     "The trend or thesis no longer fully supports the trade");
@@ -155,8 +158,13 @@ public final class AdaptiveExitEngine {
     }
 
     /** Reasons the position may not run past its profit target, or none when it may. */
-    private List<String> runBlockers(ExitContext c, Thesis thesis, Trend trend, boolean evidenceFresh) {
+    private List<String> runBlockers(ExitContext c, Thesis thesis, Trend trend, boolean evidenceFresh,
+            BigDecimal trailingStop) {
         List<String> blockers = new ArrayList<>();
+        if (trailingStop == null) {
+            // Running past the target is only safe while a trailing stop protects the gain.
+            blockers.add("No trailing stop is active yet to protect the gain");
+        }
         if (!evidenceFresh) {
             blockers.add("Without fresh evidence the target is taken");
         } else {
@@ -217,6 +225,11 @@ public final class AdaptiveExitEngine {
             return null;
         }
         String label = kind == RollCandidate.Kind.ROLL ? "Roll" : "Transformation";
+        String mismatch = mismatch(p, candidate);
+        if (mismatch != null) {
+            notes.add(label + " to " + candidate.description() + " is not safe: " + mismatch);
+            return null;
+        }
         TransformationValidator.Plan plan = validator.plan(p.holdings(), candidate.target(), candidate.cash(),
                 candidate.buyPriceLimits());
         if (!plan.safe()) {
@@ -233,7 +246,42 @@ public final class AdaptiveExitEngine {
         reasons.add(why);
         reasons.add(label + " to " + candidate.description() + " passed the coverage check and the Capital Guardian");
         ExitAction action = kind == RollCandidate.Kind.ROLL ? ExitAction.ROLL : ExitAction.TRANSFORM;
-        return decide(p, c, action, p.units(), trailingStop, next, reasons, plan, verdict);
+        return decide(p, c, action, p.units(), trailingStop, next, reasons, plan, verdict, candidate);
+    }
+
+    /**
+     * Why the candidate's holdings or Guardian proposal do not describe the same position, or
+     * {@code null}. The Guardian judges the proposal, so it has to be for the underlying and the
+     * number of strategy units the target holds: the largest whole number dividing every option
+     * leg's quantity.
+     */
+    private static String mismatch(ManagedPosition p, RollCandidate candidate) {
+        if (!p.underlying().equals(candidate.proposal().underlying())) {
+            return "the risk proposal is for " + candidate.proposal().underlying() + ", not " + p.underlying();
+        }
+        long units = 0;
+        for (var h : concat(p.holdings(), candidate.target())) {
+            if (h.option() != null && !h.option().root().equals(p.underlying())) {
+                return "holding " + h.option().compact() + " is not in " + p.underlying();
+            }
+        }
+        for (var h : candidate.target()) {
+            if (h.option() != null && h.quantity() != 0) {
+                units = java.math.BigInteger.valueOf(units).gcd(java.math.BigInteger.valueOf(Math.abs(h.quantity())))
+                        .longValue();
+            }
+        }
+        if (units != 0 && candidate.proposal().quantity() != units) {
+            return "the risk proposal is for " + candidate.proposal().quantity() + " units but the new position holds "
+                    + units;
+        }
+        return null;
+    }
+
+    private static <T> List<T> concat(List<T> a, List<T> b) {
+        List<T> all = new ArrayList<>(a);
+        all.addAll(b);
+        return all;
     }
 
     private ExitDecision exit(ManagedPosition p, ExitContext c, ExitAction action, BigDecimal trailingStop,
@@ -246,8 +294,14 @@ public final class AdaptiveExitEngine {
     private ExitDecision decide(ManagedPosition p, ExitContext c, ExitAction action, int units,
             BigDecimal trailingStop, ExitState next, List<String> reasons, TransformationValidator.Plan plan,
             RiskVerdict verdict) {
+        return decide(p, c, action, units, trailingStop, next, reasons, plan, verdict, null);
+    }
+
+    private ExitDecision decide(ManagedPosition p, ExitContext c, ExitAction action, int units,
+            BigDecimal trailingStop, ExitState next, List<String> reasons, TransformationValidator.Plan plan,
+            RiskVerdict verdict, RollCandidate replacement) {
         return new ExitDecision(p.positionId(), action, units, p.gainPerUnit(), trailingStop, reasons, next, plan,
-                verdict, policy.version(), p.quotedAt(), c.now());
+                verdict, replacement, policy.version(), p.quotedAt(), c.now());
     }
 
     private static String pct(BigDecimal fraction) {

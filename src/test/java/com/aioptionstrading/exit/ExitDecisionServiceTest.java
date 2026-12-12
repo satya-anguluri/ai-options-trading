@@ -93,6 +93,37 @@ class ExitDecisionServiceTest {
     }
 
     @Test
+    void anEvaluationThatRecordsLateNeverLowersTheBestGain() {
+        long account = newAccount();
+        // Two runs read the same empty state; the one that saw +$200 records first.
+        ExitDecision high = ENGINE.evaluate(spread(1, "200"), supportive().build(), null);
+        ExitDecision low = ENGINE.evaluate(spread(1, "100"), supportive().build(), null);
+
+        exits.record(account, high);
+        exits.record(account, low);
+
+        assertThat(exits.state(account, "pos-1")).hasValue(new ExitState(new BigDecimal("200.0000"), 1));
+    }
+
+    @Test
+    void aRollIsRecordedWithTheReplacementItChecked() {
+        long account = newAccount();
+        ExitDecision roll = ENGINE.evaluate(
+                spread(4, "20", java.time.LocalDate.parse("2027-01-08"), java.util.List.of(), ExitFixtures.NOW),
+                supportive().candidate(ExitFixtures.rollToMarch(4)).riskState(ExitFixtures.flat()).build(), null);
+
+        ExitDecisionRecord r = exits.record(account, roll).orElseThrow();
+
+        assertThat(r.getAction()).isEqualTo(ExitAction.ROLL);
+        assertThat(r.getReplacementJson()).contains("\"description\":\"the March 100/105 call spread\"")
+                .contains("\"target\":[").contains("\"buyPriceLimits\":[{").contains("\"proposal\":{")
+                .contains("\"plan\":{\"steps\":[").contains("\"verdict\":{\"status\":\"APPROVED\"");
+        // Read back as after a restart.
+        assertThat(exits.openExit(account, "pos-1")).get().extracting(ExitDecisionRecord::getReplacementJson)
+                .isEqualTo(r.getReplacementJson());
+    }
+
+    @Test
     void anExitMovesOnlyForwardAndOnlyInItsOwnAccount() {
         long account = newAccount();
         long other = newAccount();

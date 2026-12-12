@@ -14,7 +14,8 @@ import java.time.Instant;
 import java.util.List;
 
 /**
- * A proposed exit as recorded, with its reasons and policy version. Only its status moves after it
+ * A proposed exit as recorded, with its reasons, policy version and, for a roll or transformation,
+ * the replacement that was checked. Only its status moves after it
  * is recorded: PROPOSED, then SUBMITTED, then FILLED, or CANCELED or REJECTED on the way. While it
  * is PROPOSED or SUBMITTED it is the position's one open exit.
  */
@@ -66,6 +67,9 @@ public class ExitDecisionRecord {
     @Column(nullable = false, columnDefinition = "TEXT", updatable = false)
     private String reasons;
 
+    @Column(columnDefinition = "TEXT", updatable = false)
+    private String replacement;
+
     @Column(name = "policy_version", nullable = false, length = 40, updatable = false)
     private String policyVersion;
 
@@ -91,7 +95,8 @@ public class ExitDecisionRecord {
     protected ExitDecisionRecord() {
     }
 
-    ExitDecisionRecord(long accountId, ExitDecision decision, int attempt) {
+    ExitDecisionRecord(long accountId, ExitDecision decision, int attempt, String replacement) {
+        this.replacement = replacement;
         this.accountId = accountId;
         this.positionKey = decision.positionId();
         this.decisionKey = decision.key() + "#" + attempt;
@@ -144,6 +149,13 @@ public class ExitDecisionRecord {
     public BigDecimal getTrailingStopGain() { return trailingStopGain; }
     public List<String> getReasons() { return List.of(reasons.split("\n")); }
     public String getPolicyVersion() { return policyVersion; }
+    /**
+     * For a roll or transformation, JSON with the checked {@code candidate} (description, target
+     * holdings, cash, buy price limits and Guardian proposal), the step {@code plan} in order and the
+     * Guardian {@code verdict}, so the replacement can be rebuilt and checked again before it is
+     * sent; otherwise {@code null}.
+     */
+    public String getReplacementJson() { return replacement; }
     public Status getStatus() { return status; }
     public String getClientOrderId() { return clientOrderId; }
     public String getStatusNote() { return statusNote; }

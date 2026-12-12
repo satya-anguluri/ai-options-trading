@@ -40,22 +40,27 @@ have a bounded worst-case loss.
    allowance tightens to `tightGiveback` (15%) when the trend is not with the trade, the thesis is
    not valid or there is adverse news.
 6. **Profit target:** a position whose profit is bounded closes at `profitTarget` (50% of its
-   maximum profit), unless the trade can run. It can run only while the thesis is valid, the trend
+   maximum profit), unless the trade can run. It can run only while a trailing stop is already
+   active to protect the gain, the thesis is valid, the trend
    is with it, there is no adverse news, the evidence is fresh, it is outside the expiration window,
    and any recorded evidence from at least `minEdgeSample` (30) trades does not show that holding on
    has no edge. Then it is held under trailing protection until `fullCapture` (80%), where it
    always closes (`PROFIT_EXIT`).
-7. **Partial sale:** a position of two or more units sells `partialFraction` (half, rounded down,
+7. **Partial sale:** on fresh evidence, a position of two or more units sells `partialFraction` (half, rounded down,
    keeping at least one) once its gain reaches `partialAt` (50% of risk). It is offered once: after
    a partial sale fills the position has fewer units than at the start and it is not offered again.
    If the sale is canceled, it is offered again.
-8. **Transformation:** a transformation offered while the trend or thesis no longer fully supports
-   the trade is taken when it is safe and approved.
+8. **Transformation:** on fresh evidence, a transformation offered while the trend or thesis no
+   longer fully supports the trade is taken when it is safe and approved.
 9. Otherwise **hold**, with the trailing stop if one is active.
 
 When thesis, trend or news evidence is missing or older than `maxEvidenceAge` (30 minutes), it is
 treated as unknown: only the mechanical rules (loss, expiration, assignment, trailing and the
-profit target) can act, and the position is not allowed to run past its target.
+profit target) can act. There is no partial sale or transformation, and the position is not
+allowed to run past its target.
+
+The best gain behind trailing protection is taken only from fresh quotes: a position seen for the
+first time starts at zero, and a deferred evaluation changes nothing.
 
 ## Rolls and transformations
 
@@ -63,6 +68,9 @@ The caller offers a `RollCandidate`: everything to be held in the underlying aft
 available, price limits for the buys, and a Capital Guardian proposal for the whole new position
 (action `ROLL`). The engine accepts it only if:
 
+- every option held now and afterwards is in the position's underlying, and the proposal is for
+  that underlying and for as many strategy units as the target holds (the largest whole number
+  dividing every option leg's quantity), so the Guardian judges the position that will be held;
 - `TransformationValidator` finds an order of steps that never leaves a short leg uncovered, and
 - the Capital Guardian approves the new position in full on the current risk state and kill switch.
 
@@ -77,8 +85,15 @@ refuses rolls, so the position is closed instead.
 - each proposed exit (`exit_decisions`), with its action, units, gain, trailing stop, reasons,
   policy version and status: `PROPOSED`, `SUBMITTED`, `FILLED`, `CANCELED` or `REJECTED`. Statuses
   only move forward;
+- for a roll or transformation, the checked candidate, step plan and Guardian verdict as JSON
+  (`replacement`), so after a restart the replacement can be rebuilt and checked again before it
+  is sent;
 - the engine's state per position (`exit_position_states`), so trailing protection carries on from
-  the best gain already seen after a restart.
+  the best gain already seen after a restart. A save keeps the higher of the stored and the new
+  best gain, so an evaluation that read an older state and records late never lowers it.
+
+Recording a decision and moving a record's status both take the account lock first, so a fill and
+a cancel that arrive together are applied one after the other.
 
 A position has at most one open exit (proposed or submitted). This is enforced in the database by a
 unique column that is cleared when the exit closes, so two job runs after a restart cannot both

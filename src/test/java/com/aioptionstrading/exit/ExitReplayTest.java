@@ -70,4 +70,19 @@ class ExitReplayTest {
         assertThat(adaptive.realizedGain()).isEqualByComparingTo("60");
         assertThat(adaptive.sales()).singleElement().extracting(ExitReplay.Sale::units).isEqualTo(3);
     }
+
+    @Test
+    void aShortLegThatBecomesLikelyToBeAssignedClosesThePosition() {
+        List<ManagedPosition.ShortLeg> atRisk = List.of(new ManagedPosition.ShortLeg(ExitFixtures.SHORT_FEB,
+                new BigDecimal("3.00"), new BigDecimal("0.05"), null));
+        List<ExitReplay.Step> steps = List.of(
+                new ExitReplay.Step(NOW, new BigDecimal("210"), Thesis.VALID, Trend.WITH, false),
+                new ExitReplay.Step(NOW.plusSeconds(60), new BigDecimal("220"), Thesis.VALID, Trend.WITH, false, atRisk),
+                new ExitReplay.Step(NOW.plusSeconds(120), new BigDecimal("230"), Thesis.VALID, Trend.WITH, false));
+
+        ExitReplay.Outcome adaptive = replay.adaptive(spread(4, "0"), steps);
+
+        assertThat(adaptive.sales()).extracting(ExitReplay.Sale::action).containsExactly(ExitAction.ASSIGNMENT_EXIT);
+        assertThat(adaptive.realizedGain()).isEqualByComparingTo("80");
+    }
 }

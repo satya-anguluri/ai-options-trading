@@ -15,11 +15,21 @@ import java.util.Objects;
  */
 public final class ExitReplay {
 
-    /** One step of the path: the close value per unit and the evidence at that time. */
-    public record Step(Instant at, BigDecimal closeValue, Thesis thesis, Trend trend, boolean adverseNews) {
+    /**
+     * One step of the path: the close value per unit, the evidence at that time and, when recorded,
+     * the short legs' intrinsic and time value then, so a leg that becomes likely to be assigned
+     * during the path is seen. Without them the starting short legs are kept.
+     */
+    public record Step(Instant at, BigDecimal closeValue, Thesis thesis, Trend trend, boolean adverseNews,
+            List<ManagedPosition.ShortLeg> shortLegs) {
         public Step {
             Objects.requireNonNull(at, "at");
             Objects.requireNonNull(closeValue, "closeValue");
+            shortLegs = shortLegs == null ? null : List.copyOf(shortLegs);
+        }
+
+        public Step(Instant at, BigDecimal closeValue, Thesis thesis, Trend trend, boolean adverseNews) {
+            this(at, closeValue, thesis, trend, adverseNews, null);
         }
     }
 
@@ -88,6 +98,6 @@ public final class ExitReplay {
     private static ManagedPosition at(ManagedPosition p, Step step, int units) {
         return new ManagedPosition(p.positionId(), p.underlying(), p.sector(), p.correlationGroup(), units,
                 p.entryValue(), step.closeValue(), p.maxProfitPerUnit(), p.maxLossPerUnit(), p.expiration(), p.greeks(),
-                p.shortLegs(), p.holdings(), step.at());
+                step.shortLegs() != null ? step.shortLegs() : p.shortLegs(), p.holdings(), step.at());
     }
 }
