@@ -35,8 +35,12 @@ that issues it, and never logged.
    `api_bootstrap_secret_arn`; the task definition injects it.
 
 At startup, when no active admin exists, the app creates `bootstrap-admin` from the hash. Use it to
-issue named principals, then revoke it if you like; a later restart creates it again only if no
-active admin is left.
+issue named principals, then revoke it if you like. The app refuses to revoke the last active
+admin, so issue a second admin first.
+
+A revoked hash stays revoked: restarting with the same hash does not bring it back. If every admin
+is ever lost, recover by making a fresh token as above, setting its new hash as
+`SECURITY_BOOTSTRAP_ADMIN_TOKEN_SHA256` and restarting.
 
 ## Other protections
 

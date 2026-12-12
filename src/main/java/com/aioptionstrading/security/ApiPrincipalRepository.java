@@ -9,5 +9,7 @@ public interface ApiPrincipalRepository extends JpaRepository<ApiPrincipal, Long
 
     boolean existsByRoleAndRevokedAtIsNull(ApiRole role);
 
+    long countByRoleAndRevokedAtIsNull(ApiRole role);
+
     boolean existsByName(String name);
 }

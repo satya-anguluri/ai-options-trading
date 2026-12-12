@@ -30,7 +30,7 @@ public class AccessController {
     }
 
     public record IssueRequest(@NotNull @Pattern(regexp = "[A-Za-z0-9._-]{1,80}") String name, @NotNull ApiRole role,
-            Set<Long> accountIds) {
+            Set<@NotNull Long> accountIds) {
     }
 
     public record PrincipalView(Long id, String name, ApiRole role, Set<Long> accountIds, Instant createdAt,

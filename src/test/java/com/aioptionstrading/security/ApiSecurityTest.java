@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -43,7 +44,8 @@ class ApiSecurityTest {
 
     @Test
     void everyApiCallNeedsAValidToken() throws Exception {
-        mvc.perform(get("/api/v1/system")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/v1/system")).andExpect(status().isUnauthorized())
+                .andExpect(header().string("WWW-Authenticate", "Bearer"));
         mvc.perform(get("/api/v1/system").with(TestAuth.bearer("aot_wrong"))).andExpect(status().isUnauthorized());
         mvc.perform(get("/api/v1/system").header("Authorization", "Basic dXNlcjpwYXNz"))
                 .andExpect(status().isUnauthorized());
@@ -119,6 +121,19 @@ class ApiSecurityTest {
         assertThat(principals.findAll()).noneMatch(p -> p.toString().contains(token));
 
         mvc.perform(get("/api/v1/accounts/{id}", mine).with(TestAuth.bearer(token))).andExpect(status().isOk());
+    }
+
+    @Test
+    void aDuplicateNameIsAConflictAndANullAccountIsABadRequest() throws Exception {
+        String body = "{\"name\":\"dup-api\",\"role\":\"VIEWER\",\"accountIds\":[]}";
+        mvc.perform(post("/api/v1/admin/principals").with(TestAuth.admin())
+                .contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isCreated());
+        mvc.perform(post("/api/v1/admin/principals").with(TestAuth.admin())
+                .contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isConflict());
+        mvc.perform(post("/api/v1/admin/principals").with(TestAuth.admin())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"name\":\"null-account\",\"role\":\"VIEWER\",\"accountIds\":[null]}"))
+                .andExpect(status().isBadRequest());
     }
 
     @Test
