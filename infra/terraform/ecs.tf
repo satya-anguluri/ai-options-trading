@@ -40,6 +40,7 @@ data "aws_iam_policy_document" "execution_secrets" {
     resources = compact([
       aws_db_instance.this.master_user_secret[0].secret_arn,
       var.paper_broker_secret_arn,
+      var.api_bootstrap_secret_arn,
     ])
   }
 }
@@ -67,6 +68,10 @@ locals {
   broker_secrets = local.inject_broker ? [
     { name = "TRADING_PAPER_BROKER_KEY_ID", valueFrom = "${var.paper_broker_secret_arn}:key_id::" },
     { name = "TRADING_PAPER_BROKER_SECRET", valueFrom = "${var.paper_broker_secret_arn}:secret::" },
+  ] : []
+
+  api_secrets = local.inject_api ? [
+    { name = "SECURITY_BOOTSTRAP_ADMIN_TOKEN_SHA256", valueFrom = "${var.api_bootstrap_secret_arn}:token_sha256::" },
   ] : []
 }
 
@@ -102,7 +107,7 @@ resource "aws_ecs_task_definition" "app" {
       { name = "DB_URL", value = "jdbc:mysql://${aws_db_instance.this.address}:${local.db_port}/${local.db_name}?sslMode=REQUIRED" },
     ]
 
-    secrets = concat(local.base_secrets, local.broker_secrets)
+    secrets = concat(local.base_secrets, local.broker_secrets, local.api_secrets)
 
     logConfiguration = {
       logDriver = "awslogs"

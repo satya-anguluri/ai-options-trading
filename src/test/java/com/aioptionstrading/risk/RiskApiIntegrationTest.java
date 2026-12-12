@@ -1,5 +1,6 @@
 package com.aioptionstrading.risk;
 
+import com.aioptionstrading.TestAuth;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -54,13 +55,13 @@ class RiskApiIntegrationTest {
     void haltThroughApiThenRecoverOnlyStepByStep() throws Exception {
         long id = newAccount();
         String base = "/api/v1/accounts/" + id + "/risk/kill-switch";
-        mvc.perform(get(base)).andExpect(status().isOk()).andExpect(jsonPath("$.state").value("ACTIVE"));
+        mvc.perform(get(base).with(TestAuth.admin())).andExpect(status().isOk()).andExpect(jsonPath("$.state").value("ACTIVE"));
         mvc.perform(post(base + "/halt").contentType(MediaType.APPLICATION_JSON)
-                .content("{\"reason\":\"Broker outage\",\"requestedBy\":\"satya\"}"))
+                .content("{\"reason\":\"Broker outage\",\"requestedBy\":\"satya\"}").with(TestAuth.admin()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.state").value("HALTED"))
                 .andExpect(jsonPath("$.history[0].reason").value("Broker outage"));
-        mvc.perform(post(base + "/halt").contentType(MediaType.APPLICATION_JSON).content("{\"reason\":\"\"}"))
+        mvc.perform(post(base + "/halt").contentType(MediaType.APPLICATION_JSON).content("{\"reason\":\"\"}").with(TestAuth.admin()))
                 .andExpect(status().isBadRequest());
 
         assertThatThrownBy(() -> killSwitch.resume(id, "skip recovery", "test"))
@@ -82,7 +83,7 @@ class RiskApiIntegrationTest {
         RiskVerdict unknown = riskChecks.check(id, null, CapitalGuardianTest.spread(DecisionType.EXIT, 1), null);
         assertThat(unknown.reasons()).contains("Risk state is unknown");
 
-        mvc.perform(get("/api/v1/accounts/" + id + "/risk/checks"))
+        mvc.perform(get("/api/v1/accounts/" + id + "/risk/checks").with(TestAuth.admin()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(2))
                 .andExpect(jsonPath("$[0].policyVersion").value(RiskPolicy.DEFAULT_VERSION))
@@ -106,6 +107,6 @@ class RiskApiIntegrationTest {
 
     @Test
     void unknownAccountIsNotFound() throws Exception {
-        mvc.perform(get("/api/v1/accounts/999999/risk/kill-switch")).andExpect(status().isNotFound());
+        mvc.perform(get("/api/v1/accounts/999999/risk/kill-switch").with(TestAuth.admin())).andExpect(status().isNotFound());
     }
 }

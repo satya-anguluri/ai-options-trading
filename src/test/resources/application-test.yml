@@ -5,3 +5,7 @@ spring:
     url: jdbc:h2:mem:options_trading;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1
     username: sa
     password: ""
+
+# Hash of TestAuth.ADMIN_TOKEN, a token that only exists in tests.
+security:
+  bootstrap-admin-token-sha256: f7e55a66541cabccf05c292433de869afa0d439340fdbb78d99a8aabcf7ab05a
