@@ -84,3 +84,10 @@ integrations:
     monthly-request-budget: ${UW_MONTHLY_REQUEST_BUDGET:}
     stream:
       enabled: ${UW_STREAM_ENABLED:false}
+
+# Governance review (Capstead). Until a verified Capstead adapter exists, a stub stands in and says
+# so. GOVERNANCE_REQUIRED=true makes new risk wait for approval; it is always on while live trading
+# is enabled, and a stub approval never counts then. See docs/audit-and-governance.md.
+governance:
+  required: ${GOVERNANCE_REQUIRED:false}
+  stub-mode: ${GOVERNANCE_STUB_MODE:UNAVAILABLE}
