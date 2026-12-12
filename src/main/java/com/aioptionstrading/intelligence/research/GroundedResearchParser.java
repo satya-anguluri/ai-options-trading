@@ -4,8 +4,10 @@ import com.aioptionstrading.intelligence.EvidenceItem;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -13,7 +15,10 @@ import java.util.stream.Collectors;
  * Turns a model's raw reply into {@link GroundedResearch}, keeping only what the evidence supports:
  * <ul>
  *   <li>a claim that cites no evidence, or only ids not in the snapshot, is dropped;</li>
- *   <li>a directional stance whose surviving claims rest only on flow becomes NONE;</li>
+ *   <li>any stance with no surviving claim becomes NONE, NEUTRAL included;</li>
+ *   <li>a directional stance whose surviving claims rest only on flow, the market tide or liquidity
+ *       figures becomes NONE;</li>
+ *   <li>the summary is removed when any claim was dropped, since it could repeat that claim;</li>
  *   <li>a stance with no invalidation condition becomes NONE;</li>
  *   <li>confidence is clamped to 0..1 and capped by the claims that survived.</li>
  * </ul>
@@ -21,6 +26,12 @@ import java.util.stream.Collectors;
 public final class GroundedResearchParser {
 
     private static final int MAX_TEXT = 500;
+    /**
+     * Evidence that cannot carry a direction by itself: options flow, the market-wide premium tide
+     * (which is also flow) and the liquidity figures used to rank the universe.
+     */
+    private static final Set<EvidenceItem.Category> NOT_DIRECTIONAL = EnumSet.of(EvidenceItem.Category.FLOW,
+            EvidenceItem.Category.MARKET_TIDE, EvidenceItem.Category.DISCOVERY);
     private final ObjectMapper json;
 
     public GroundedResearchParser(ObjectMapper json) {
@@ -61,14 +72,15 @@ public final class GroundedResearchParser {
         }
         GroundedResearch.Stance stance = stance(root.path("stance").asText("NONE"));
         List<String> invalidation = strings(root.path("invalidationConditions"));
+        if (stance != GroundedResearch.Stance.NONE && claims.isEmpty()) {
+            flags.add("Stance " + stance + " removed: no grounded claims support it");
+            stance = GroundedResearch.Stance.NONE;
+        }
         if (stance == GroundedResearch.Stance.BULLISH || stance == GroundedResearch.Stance.BEARISH) {
-            boolean onlyFlow = !claims.isEmpty() && claims.stream().flatMap(c -> c.sources().stream())
-                    .allMatch(id -> known.get(id).category() == EvidenceItem.Category.FLOW);
-            if (claims.isEmpty()) {
-                flags.add("Stance " + stance + " removed: no grounded claims support it");
-                stance = GroundedResearch.Stance.NONE;
-            } else if (onlyFlow) {
-                flags.add("Stance " + stance + " removed: flow alone is not a directional signal");
+            boolean onlyFlow = claims.stream().flatMap(c -> c.sources().stream())
+                    .allMatch(id -> NOT_DIRECTIONAL.contains(known.get(id).category()));
+            if (onlyFlow) {
+                flags.add("Stance " + stance + " removed: flow, the market tide and liquidity alone are not a directional signal");
                 stance = GroundedResearch.Stance.NONE;
             }
         }
@@ -85,8 +97,13 @@ public final class GroundedResearchParser {
         if (stance == GroundedResearch.Stance.NONE) {
             confidence = Math.min(confidence, best);
         }
+        String summary = text(root.path("summary"));
+        if (summary != null && (dropped > 0 || claims.isEmpty())) {
+            summary = null;
+            flags.add("Summary removed: it may repeat a claim that was dropped");
+        }
         return new GroundedResearch(GroundedResearch.Status.GROUNDED, modelId, stance, confidence,
-                text(root.path("summary")), claims, strings(root.path("missingData")), invalidation, flags);
+                summary, claims, strings(root.path("missingData")), invalidation, flags);
     }
 
     private static String stripFence(String raw) {

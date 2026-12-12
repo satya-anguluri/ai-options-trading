@@ -9,10 +9,12 @@ import java.util.Objects;
  *
  * @param ticker the symbol it is about, or {@code null} for market-wide evidence
  * @param summary a short, plain statement of the value, written by this platform, not the provider
+ * @param category what kind of evidence it is; {@code DISCOVERY} holds the liquidity figures a
+ *     ticker was ranked on, and {@code CLOSE} the regular-session close a plan is reviewed against
  */
 public record EvidenceItem(String id, Category category, String ticker, String summary, DataProvenance provenance) {
 
-    public enum Category { QUOTE, IV, FLOW, NEWS, EARNINGS, ECONOMIC_EVENT, MARKET_TIDE, TECHNICAL, HISTORY }
+    public enum Category { QUOTE, IV, FLOW, NEWS, EARNINGS, ECONOMIC_EVENT, MARKET_TIDE, TECHNICAL, HISTORY, DISCOVERY, CLOSE }
 
     public EvidenceItem {
         Objects.requireNonNull(id, "id");

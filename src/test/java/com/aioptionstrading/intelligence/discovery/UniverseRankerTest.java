@@ -80,4 +80,17 @@ class UniverseRankerTest {
         assertThat(u.tickers()).containsExactly("A", "B");
         assertThat(u.excluded()).extracting(RankedUniverse.Excluded::ticker).containsExactly("C");
     }
+
+    @Test
+    void partialOptionTotalsCanPassAFloorButNeverFailOne() {
+        DataProvenance p = new DataProvenance("unusual_whales", "/test", NOW.minusSeconds(60), NOW);
+        UniverseCandidate partialLow = new UniverseCandidate("PART", UniverseCandidate.Kind.STOCK, 5_000_000L, 100L,
+                100L, new BigDecimal("0.02"), 1, p, true);
+        UniverseCandidate completeLow = new UniverseCandidate("FULL", UniverseCandidate.Kind.STOCK, 5_000_000L, 100L,
+                100L, new BigDecimal("0.02"), 1, p, false);
+        RankedUniverse u = ranker.rank(List.of(partialLow, completeLow), NOW);
+        assertThat(u.tickers()).containsExactly("PART");
+        assertThat(u.included().get(0).missing()).anyMatch(m -> m.contains("full-chain option totals"));
+        assertThat(u.excluded()).singleElement().satisfies(e -> assertThat(e.ticker()).isEqualTo("FULL"));
+    }
 }

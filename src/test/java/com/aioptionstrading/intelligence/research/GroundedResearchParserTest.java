@@ -15,7 +15,9 @@ class GroundedResearchParserTest {
     private static final List<EvidenceItem> EVIDENCE = List.of(
             new EvidenceItem("SPY:quote", EvidenceItem.Category.QUOTE, "SPY", "Last 600", P),
             new EvidenceItem("SPY:iv:30", EvidenceItem.Category.IV, "SPY", "30-day IV 0.15", P),
-            new EvidenceItem("SPY:flow:abc", EvidenceItem.Category.FLOW, "SPY", "Call sweep", P));
+            new EvidenceItem("SPY:flow:abc", EvidenceItem.Category.FLOW, "SPY", "Call sweep", P),
+            new EvidenceItem("market:tide", EvidenceItem.Category.MARKET_TIDE, null, "Net call premium 5000000", P),
+            new EvidenceItem("SPY:discovery", EvidenceItem.Category.DISCOVERY, "SPY", "Option volume 900000", P));
     private final GroundedResearchParser parser = new GroundedResearchParser(new ObjectMapper());
 
     @Test
@@ -40,7 +42,41 @@ class GroundedResearchParserTest {
                 {"stance":"BULLISH","confidence":0.8,"claims":[{"text":"Big call sweep","sources":["SPY:flow:abc"],
                  "confidence":0.8}],"invalidationConditions":["Close below 590"]}""", EVIDENCE);
         assertThat(r.stance()).isEqualTo(GroundedResearch.Stance.NONE);
-        assertThat(r.flags()).anyMatch(f -> f.contains("flow alone"));
+        assertThat(r.flags()).anyMatch(f -> f.contains("alone are not a directional signal"));
+    }
+
+    @Test
+    void theMarketTideAndLiquidityFiguresCannotCarryADirectionEither() {
+        for (String source : List.of("market:tide", "SPY:discovery")) {
+            GroundedResearch r = parser.parse("m", """
+                    {"stance":"BEARISH","confidence":0.8,"claims":[{"text":"Puts dominate","sources":["%s"],
+                     "confidence":0.8}],"invalidationConditions":["Close above 610"]}""".formatted(source), EVIDENCE);
+            assertThat(r.stance()).as(source).isEqualTo(GroundedResearch.Stance.NONE);
+        }
+    }
+
+    @Test
+    void aNeutralStanceWithNoGroundedClaimIsRemovedToo() {
+        GroundedResearch r = parser.parse("m", """
+                {"stance":"NEUTRAL","confidence":0.7,"claims":[{"text":"Range bound","sources":["made-up"],
+                 "confidence":0.7}],"invalidationConditions":["Close outside 590 to 610"]}""", EVIDENCE);
+        assertThat(r.stance()).isEqualTo(GroundedResearch.Stance.NONE);
+        assertThat(r.confidence()).isZero();
+    }
+
+    @Test
+    void theSummaryIsRemovedWhenAnyClaimWasDropped() {
+        GroundedResearch dropped = parser.parse("m", """
+                {"stance":"NONE","summary":"Earnings were moved up a week","claims":[
+                 {"text":"Earnings were moved up a week","sources":["made-up"],"confidence":0.9},
+                 {"text":"IV is low","sources":["SPY:iv:30"],"confidence":0.5}]}""", EVIDENCE);
+        assertThat(dropped.summary()).isNull();
+        assertThat(dropped.flags()).anyMatch(f -> f.startsWith("Summary removed"));
+
+        GroundedResearch kept = parser.parse("m", """
+                {"stance":"NONE","summary":"IV is low","claims":[
+                 {"text":"IV is low","sources":["SPY:iv:30"],"confidence":0.5}]}""", EVIDENCE);
+        assertThat(kept.summary()).isEqualTo("IV is low");
     }
 
     @Test

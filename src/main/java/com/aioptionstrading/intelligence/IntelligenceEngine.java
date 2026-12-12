@@ -5,12 +5,15 @@ import com.aioptionstrading.intelligence.research.GroundedResearch;
 import com.aioptionstrading.intelligence.research.GroundedResearchParser;
 import com.aioptionstrading.intelligence.research.ResearchModel;
 import com.aioptionstrading.intelligence.research.ResearchPrompt;
+import com.aioptionstrading.marketdata.SessionClose;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -36,6 +39,15 @@ public final class IntelligenceEngine {
 
     public IntelligenceReport build(IntelligenceSnapshot snapshot, RankedUniverse universe,
             Map<String, TickerInputs> inputs, IntelligenceReport plan) {
+        return build(snapshot, universe, inputs, Map.of(), plan);
+    }
+
+    /**
+     * @param closes regular-session closes the post-market review grades the plan against; a close
+     *     counts only when the snapshot holds it as evidence for the same trading date
+     */
+    public IntelligenceReport build(IntelligenceSnapshot snapshot, RankedUniverse universe,
+            Map<String, TickerInputs> inputs, Map<String, SessionClose> closes, IntelligenceReport plan) {
         List<TickerBrief> briefs = new ArrayList<>();
         for (RankedUniverse.Ranked r : universe.included()) {
             List<EvidenceItem> evidence = new ArrayList<>(snapshot.forTicker(r.ticker()));
@@ -48,7 +60,7 @@ public final class IntelligenceEngine {
                     evidence.stream().map(EvidenceItem::id).toList()));
         }
         List<PlanReview> reviews = snapshot.phase() == IntelligencePhase.POST_MARKET && plan != null
-                ? review(plan, inputs) : List.of();
+                ? review(plan, snapshot, closes) : List.of();
         return new IntelligenceReport(snapshot.phase(), snapshot.tradingDate(), snapshot.takenAt(), policy.version(),
                 model.modelId(), snapshot.sha256(), universe, briefs,
                 snapshot.marketWide().stream().map(EvidenceItem::id).toList(), reviews);
@@ -61,6 +73,8 @@ public final class IntelligenceEngine {
         }
         if (in == null) {
             blockers.add("No deterministic read for " + ticker);
+        } else if (in.lastPrice() == null || in.lastPrice().signum() <= 0) {
+            blockers.add("No usable price for " + ticker);
         }
         for (EvidenceItem.Category required : policy.required()) {
             List<EvidenceItem> items = snapshot.forTicker(ticker).stream()
@@ -91,12 +105,22 @@ public final class IntelligenceEngine {
         }
     }
 
-    private static List<PlanReview> review(IntelligenceReport plan, Map<String, TickerInputs> inputs) {
+    /**
+     * Grades each planned stance against the regular-session close. A latest trade is never used,
+     * because after the bell it can be an after-hours print; a close from another day, or one that is
+     * not in the snapshot, leaves the outcome UNKNOWN.
+     */
+    private static List<PlanReview> review(IntelligenceReport plan, IntelligenceSnapshot snapshot,
+            Map<String, SessionClose> closes) {
+        Set<String> evidenced = snapshot.items().stream().filter(i -> i.category() == EvidenceItem.Category.CLOSE)
+                .map(EvidenceItem::id).collect(Collectors.toSet());
         List<PlanReview> reviews = new ArrayList<>();
         for (TickerBrief b : plan.briefs()) {
             GroundedResearch.Stance stance = b.research() == null ? GroundedResearch.Stance.NONE : b.research().stance();
-            TickerInputs close = inputs.get(b.ticker());
-            BigDecimal closePrice = close == null ? null : close.lastPrice();
+            SessionClose close = closes.get(b.ticker());
+            BigDecimal closePrice = close != null && snapshot.tradingDate().equals(close.tradingDate())
+                    && plan.tradingDate().equals(close.tradingDate()) && evidenced.contains(b.ticker() + ":close")
+                    && close.close() != null && close.close().signum() > 0 ? close.close() : null;
             BigDecimal move = null;
             PlanReview.Outcome outcome;
             if (b.lastPrice() == null || b.lastPrice().signum() <= 0 || closePrice == null) {

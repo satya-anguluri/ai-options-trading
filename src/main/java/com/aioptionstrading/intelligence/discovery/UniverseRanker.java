@@ -50,6 +50,9 @@ public final class UniverseRanker {
                     x -> x.medianSpreadPct() == null ? null : x.medianSpreadPct().doubleValue(), true, "spread", missing);
             double activity = percentile(passed, c, x -> x.flowAlerts() == null ? null : x.flowAlerts().doubleValue(),
                     false, "flow activity", missing);
+            if (c.optionTotalsPartial()) {
+                missing.add("full-chain option totals (only part of the chain was read)");
+            }
             double score = policy.volumeWeight() * volume + policy.openInterestWeight() * oi
                     + policy.spreadWeight() * spread + policy.activityWeight() * activity;
             scored.add(new Scored(c.ticker().trim().toUpperCase(), c, Math.round(score * 10_000) / 10_000.0, missing));
@@ -76,10 +79,10 @@ public final class UniverseRanker {
         if (c.shareVolume() != null && c.shareVolume() < policy.minShareVolume()) {
             reasons.add("Share volume " + c.shareVolume() + " is below " + policy.minShareVolume());
         }
-        if (c.optionVolume() != null && c.optionVolume() < policy.minOptionVolume()) {
+        if (c.optionVolume() != null && c.optionVolume() < policy.minOptionVolume() && !c.optionTotalsPartial()) {
             reasons.add("Option volume " + c.optionVolume() + " is below " + policy.minOptionVolume());
         }
-        if (c.openInterest() != null && c.openInterest() < policy.minOpenInterest()) {
+        if (c.openInterest() != null && c.openInterest() < policy.minOpenInterest() && !c.optionTotalsPartial()) {
             reasons.add("Open interest " + c.openInterest() + " is below " + policy.minOpenInterest());
         }
         if (c.medianSpreadPct() != null && c.medianSpreadPct().compareTo(policy.maxSpreadPct()) > 0) {

@@ -41,15 +41,21 @@ public class IntelligenceConfiguration {
         UnusualWhalesIntelligenceSource source = new UnusualWhalesIntelligenceSource(data,
                 new UniverseRanker(DiscoveryPolicy.defaults()), WhalesSignalPolicy.defaults(),
                 new UnusualWhalesIntelligenceSource.Settings(properties.seeds(), new HashSet<>(properties.etfs()),
-                        properties.poolSize(), properties.flowLookback(), properties.newsPerTicker()),
+                        properties.poolSize(), properties.flowLookback(), properties.newsPerTicker(),
+                        IntelligencePolicy.defaults().ivMaxAge()),
                 clock);
         return new IntelligenceService(source, engine, reports, json, clock);
     }
 
-    /** Scheduling is switched on only with the schedule, so nothing else starts running on a timer. */
+    /**
+     * Scheduling is switched on only with the schedule, so nothing else starts running on a timer. It
+     * also needs Unusual Whales, since the scheduled service exists only then; turning the schedule on
+     * without it leaves the schedule off instead of stopping the application from starting.
+     */
     @Configuration(proxyBeanMethods = false)
     @EnableScheduling
-    @ConditionalOnProperty(prefix = "intelligence", name = "schedule-enabled", havingValue = "true")
+    @ConditionalOnProperty(name = {"intelligence.schedule-enabled", "integrations.unusual-whales.enabled"},
+            havingValue = "true")
     static class Schedule {
 
         @Bean

@@ -5,7 +5,10 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Clock;
 import java.time.LocalDate;
+import java.util.LinkedHashSet;
 import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
@@ -33,10 +36,13 @@ public class IntelligenceService {
     @Transactional
     public IntelligenceReport run(IntelligencePhase phase) {
         LocalDate day = MarketTime.today(clock);
-        UnusualWhalesIntelligenceSource.Collected collected = source.collect(phase, day);
         IntelligenceReport plan = phase == IntelligencePhase.POST_MARKET
                 ? latest(day, IntelligencePhase.PRE_MARKET).orElse(null) : null;
-        IntelligenceReport report = engine.build(collected.snapshot(), collected.universe(), collected.inputs(), plan);
+        Set<String> planned = plan == null ? Set.of()
+                : plan.briefs().stream().map(TickerBrief::ticker).collect(Collectors.toCollection(LinkedHashSet::new));
+        UnusualWhalesIntelligenceSource.Collected collected = source.collect(phase, day, planned);
+        IntelligenceReport report = engine.build(collected.snapshot(), collected.universe(), collected.inputs(),
+                collected.closes(), plan);
         reports.save(new IntelligenceReportRecord(report, write(collected.snapshot()), write(report)));
         return report;
     }
