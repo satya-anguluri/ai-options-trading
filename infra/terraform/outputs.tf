@@ -3,6 +3,11 @@ output "load_balancer_dns_name" {
   value       = aws_lb.this.dns_name
 }
 
+output "app_url" {
+  description = "Where the app is served when domain_name is set."
+  value       = local.use_domain ? "https://${var.domain_name}" : null
+}
+
 output "ecr_repository_url" {
   description = "Push application images here."
   value       = aws_ecr_repository.app.repository_url
