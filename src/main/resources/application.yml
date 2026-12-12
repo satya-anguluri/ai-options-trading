@@ -84,3 +84,8 @@ integrations:
     monthly-request-budget: ${UW_MONTHLY_REQUEST_BUDGET:}
     stream:
       enabled: ${UW_STREAM_ENABLED:false}
+  # Alpaca paper brokerage. Off unless ALPACA_ENABLED=true. It only ever talks to
+  # https://paper-api.alpaca.markets with the TRADING_PAPER_BROKER_KEY_ID and
+  # TRADING_PAPER_BROKER_SECRET keys, and refuses to start in a LIVE runtime.
+  alpaca:
+    enabled: ${ALPACA_ENABLED:false}
