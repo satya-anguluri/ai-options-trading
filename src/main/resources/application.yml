@@ -84,3 +84,8 @@ integrations:
     monthly-request-budget: ${UW_MONTHLY_REQUEST_BUDGET:}
     stream:
       enabled: ${UW_STREAM_ENABLED:false}
+
+# Market intelligence (INT-005). Needs Unusual Whales. See docs/market-intelligence.md.
+intelligence:
+  pool-size: ${INTELLIGENCE_POOL_SIZE:40}
+  schedule-enabled: ${INTELLIGENCE_SCHEDULE_ENABLED:false}
