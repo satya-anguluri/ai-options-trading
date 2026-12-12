@@ -48,3 +48,28 @@ history in `kill_switch_events`. There is no automatic resume and no skipping re
 - `GET /api/v1/accounts/{id}/risk/checks`: the 50 latest verdicts
 
 Recovery and resume are service calls only until the API has authentication (INT-015).
+
+## Continuous monitoring
+
+The guardian checks a trade before it is placed; markets keep moving afterwards.
+`PortfolioRiskMonitor.assess(state, margin, now)` checks the open portfolio against the same
+`RiskPolicy` and returns a `RiskAssessment` of `RiskBreach`es:
+
+- **Hard** (new risk must stop): unknown, unreconciled or stale state; drawdown or today's loss at or
+  past its limit; borrowing while margin is not turned on; equity too close to the maintenance
+  requirement.
+- **Soft** (reduce the named exposure): an underlying, sector or correlated group over its share of
+  worst-case loss, net delta or vega over limit, worst-scenario loss over limit, free cash under the
+  reserve, too many open positions, borrowing too large or too expensive.
+
+`ContinuousRiskService.monitor` runs it for an account and, on a hard breach, halts the kill switch
+with the breaches as the reason and `risk-monitor` as the actor, including during recovery. It never
+resumes trading and never closes positions; resuming still goes through recovery by a person.
+
+### Margin and financing
+
+Margin is off unless the operator turns it on for the account, and is never inferred from options
+buying power. `MarginUsage` carries what the broker reports: whether margin is enabled, the loan,
+its annual rate, the maintenance requirement and margin equity. `FinancingPolicy`
+(`financing-2026.12.0`) caps the loan at 25% of equity and the rate at 10%, and wants equity at
+least 30% over the maintenance requirement. Daily interest is shown on a 360-day year.
