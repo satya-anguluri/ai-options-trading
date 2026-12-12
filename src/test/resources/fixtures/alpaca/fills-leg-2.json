@@ -1,0 +1,28 @@
+[
+  {
+    "id": "20261214150610000::b1",
+    "activity_type": "FILL",
+    "transaction_time": "2026-12-14T15:06:10Z",
+    "type": "partial_fill",
+    "price": "5.25",
+    "qty": "1",
+    "side": "sell",
+    "symbol": "SPY270115C00610000",
+    "leaves_qty": "2",
+    "order_id": "0d1e2f30-0000-4000-8000-0000000d0002",
+    "cum_qty": "1"
+  },
+  {
+    "id": "20261214150710000::b2",
+    "activity_type": "FILL",
+    "transaction_time": "2026-12-14T15:07:10Z",
+    "type": "fill",
+    "price": "5.175",
+    "qty": "2",
+    "side": "sell",
+    "symbol": "SPY270115C00610000",
+    "leaves_qty": "0",
+    "order_id": "0d1e2f30-0000-4000-8000-0000000d0002",
+    "cum_qty": "3"
+  }
+]

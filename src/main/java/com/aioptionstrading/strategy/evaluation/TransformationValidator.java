@@ -57,7 +57,19 @@ public final class TransformationValidator {
     public Plan plan(List<Holding> current, List<Holding> target, BigDecimal cash,
             Map<OccSymbol, BigDecimal> buyPriceLimits) {
         Objects.requireNonNull(cash, "cash");
+        // A HashMap so the share limit, under the null key, can be looked up whatever map was given.
+        Map<OccSymbol, BigDecimal> limits = buyPriceLimits == null ? new HashMap<>() : new HashMap<>(buyPriceLimits);
         List<String> problems = new ArrayList<>();
+        java.util.Set<String> roots = new java.util.TreeSet<>();
+        for (Holding h : concat(current, target)) {
+            if (h.option() != null) {
+                roots.add(h.option().root());
+            }
+        }
+        if (roots.size() > 1) {
+            problems.add("Holdings span more than one underlying (" + String.join(", ", roots)
+                    + "); coverage can only be checked within one");
+        }
         for (Holding h : concat(current, target)) {
             if (h.option() != null && h.deliverableShares() != Holding.STANDARD_DELIVERABLE) {
                 problems.add(name(h.option()) + " delivers " + h.deliverableShares()
@@ -100,7 +112,7 @@ public final class TransformationValidator {
             Step step = steps.get(i);
             state.merge(step.option(), step.side() == LegSide.BUY ? step.quantity() : -step.quantity(), Long::sum);
             if (step.side() == LegSide.BUY && remainingCash != null) {
-                BigDecimal limit = buyPriceLimits.get(step.option());
+                BigDecimal limit = limits.get(step.option());
                 remainingCash = limit == null ? null : remainingCash.subtract(limit
                         .multiply(BigDecimal.valueOf(step.quantity()))
                         .multiply(BigDecimal.valueOf(step.option() == null ? 1 : MULTIPLIER)));
