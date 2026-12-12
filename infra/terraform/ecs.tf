@@ -63,6 +63,7 @@ locals {
     var.paper_broker_secret_arn,
     var.api_bootstrap_secret_arn,
     var.option_omega_secret_arn,
+    var.unusual_whales_secret_arn,
   ])
 
   base_secrets = [
@@ -81,6 +82,20 @@ locals {
 
   option_omega_secrets = local.option_omega ? [
     { name = "OPTION_OMEGA_TOKEN_KEY", valueFrom = "${var.option_omega_secret_arn}:token_key::" },
+  ] : []
+
+  unusual_whales_secrets = local.unusual_whales ? [
+    { name = "UW_API_TOKEN", valueFrom = "${var.unusual_whales_secret_arn}:token::" },
+  ] : []
+
+  unusual_whales_environment = local.unusual_whales ? [
+    { name = "UW_ENABLED", value = "true" },
+    { name = "INTELLIGENCE_SCHEDULE_ENABLED", value = "true" },
+    { name = "INTELLIGENCE_POOL_SIZE", value = tostring(var.intelligence_pool_size) },
+  ] : []
+
+  paper_trading_environment = var.paper_trading_enabled ? [
+    { name = "PAPER_TRADING_ENABLED", value = "true" },
   ] : []
 
   option_omega_environment = local.option_omega ? [
@@ -119,9 +134,10 @@ resource "aws_ecs_task_definition" "app" {
       { name = "TRADING_MODE", value = var.trading_mode },
       { name = "TRADING_LIVE_ENABLED", value = "false" },
       { name = "DB_URL", value = "jdbc:mysql://${aws_db_instance.this.address}:${local.db_port}/${local.db_name}?sslMode=REQUIRED" },
-    ], local.option_omega_environment)
+    ], local.option_omega_environment, local.unusual_whales_environment, local.paper_trading_environment)
 
-    secrets = concat(local.base_secrets, local.broker_secrets, local.api_secrets, local.option_omega_secrets)
+    secrets = concat(local.base_secrets, local.broker_secrets, local.api_secrets, local.option_omega_secrets,
+    local.unusual_whales_secrets)
 
     logConfiguration = {
       logDriver = "awslogs"
@@ -167,6 +183,15 @@ resource "aws_ecs_service" "app" {
     precondition {
       condition     = !local.option_omega || var.desired_count == 1
       error_message = "Option Omega's browser sign-in needs desired_count = 1."
+    }
+    # Each task would run its own simulated paper broker and write the same ledger.
+    precondition {
+      condition     = !var.paper_trading_enabled || var.desired_count == 1
+      error_message = "Paper trading inside the app needs desired_count = 1."
+    }
+    precondition {
+      condition     = !var.paper_trading_enabled || local.unusual_whales
+      error_message = "Paper trading needs unusual_whales_secret_arn for prices and ideas."
     }
   }
 }
