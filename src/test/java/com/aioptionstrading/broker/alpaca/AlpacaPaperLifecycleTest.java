@@ -6,13 +6,9 @@ import static com.aioptionstrading.broker.alpaca.AlpacaTestSupport.status;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.aioptionstrading.account.TradingMode;
-import com.aioptionstrading.broker.BrokerAccount;
 import com.aioptionstrading.broker.BrokerFill;
 import com.aioptionstrading.broker.BrokerOrder;
 import com.aioptionstrading.broker.BrokerOrderRequest;
-import com.aioptionstrading.broker.BrokerPosition;
-import com.aioptionstrading.broker.MarketClock;
-import com.aioptionstrading.broker.OrderEligibility;
 import com.aioptionstrading.broker.OrderSubmission;
 import com.aioptionstrading.broker.OrderSync;
 import com.aioptionstrading.broker.alpaca.AlpacaTestSupport.FakeClock;
@@ -37,12 +33,15 @@ class AlpacaPaperLifecycleTest {
     @Test
     void aDebitSpreadFromCheckToFills() {
         FakeHttp http = new FakeHttp()
+                // submit: no order under this id yet, so it is checked against the account,
+                // positions, working orders and clock read just before sending
+                .then(status(404, "{\"message\":\"order not found\"}"))
                 .then(AlpacaTestSupport.ok(AlpacaTestSupport.fixture("account.json")
                         .replace("\"options_trading_level\": 2", "\"options_trading_level\": 3")))
                 .thenFixture("positions.json").thenFixture("contract-aapl-call.json")
+                .then(AlpacaTestSupport.ok("[]"))
                 .thenFixture("clock.json")
-                // submit: no order under this id yet, then the reply is lost
-                .then(status(404, "{\"message\":\"order not found\"}"))
+                // send: the reply is lost
                 .thenFail(new SocketTimeoutException("read timed out"))
                 // reconcile: the order did arrive and has started to fill
                 .thenFixture("order-mleg-partial.json")
@@ -51,14 +50,8 @@ class AlpacaPaperLifecycleTest {
                 .thenFixture("fills-parent.json").thenFixture("fills-leg-1.json").thenFixture("fills-leg-2.json");
         FakeClock clock = new FakeClock(NOW);
         AlpacaPaperBroker broker = broker(http, clock);
-        OrderSubmission submission = new OrderSubmission(broker, 3, Duration.ofSeconds(2), clock.sleeper());
-
-        BrokerAccount account = broker.account();
-        List<BrokerPosition> positions = broker.positions();
-        MarketClock market = broker.clock();
+        OrderSubmission submission = new OrderSubmission(broker, 3, Duration.ofSeconds(2), clock.sleeper(), clock);
         BrokerOrderRequest spread = AlpacaPaperBrokerTest.spread(new BigDecimal("1.90"));
-        OrderEligibility.check(spread, account, positions, broker.capabilities(), market, clock.instant())
-                .requireEligible();
 
         TradeOrder order = new TradeOrder(1L, TradingMode.PAPER, spread.clientOrderId(), OrderType.LIMIT,
                 TimeInForce.DAY, spread.limitPrice(), spread.quantity(), clock.instant());
@@ -86,11 +79,16 @@ class AlpacaPaperLifecycleTest {
     void anEmptyReplyToTheOrderIsReconciledNotResent() {
         FakeHttp http = new FakeHttp()
                 .then(status(404, "{\"message\":\"order not found\"}"))
+                .then(AlpacaTestSupport.ok(AlpacaTestSupport.fixture("account.json")
+                        .replace("\"options_trading_level\": 2", "\"options_trading_level\": 3")))
+                .then(AlpacaTestSupport.ok("[]"))
+                .then(AlpacaTestSupport.ok("[]"))
+                .thenFixture("clock.json")
                 .then(AlpacaTestSupport.ok(""))
                 .thenFixture("order-mleg-partial.json");
         FakeClock clock = new FakeClock(NOW);
         OrderSubmission submission = new OrderSubmission(broker(http, clock), 3, Duration.ofSeconds(2),
-                clock.sleeper());
+                clock.sleeper(), clock);
 
         OrderSubmission.Result result = submission.submit(AlpacaPaperBrokerTest.spread(new BigDecimal("1.90")));
 

@@ -70,13 +70,19 @@ map one to one; `replaced` becomes cancelled; anything new becomes unknown and i
 Every order carries a client order id. `OrderSubmission`:
 
 1. looks the id up first, and returns the broker's order without sending if it is already there;
-2. sends it once. A timeout, network error or 5xx on a send is **not** retried, because the order
+2. checks it with `OrderEligibility` against the account, positions, working orders and market
+   clock read from the broker just then, and sends nothing if it fails;
+3. sends it once. A timeout, network error or 5xx on a send is **not** retried, because the order
    may have arrived. A success reply that is empty or can't be read counts as unknown too. A 429
    is retried, since the broker turned the request away;
-3. after an unknown outcome, looks the id up a few times with a pause;
-4. if it still isn't there, leaves the order unknown and sends nothing. Alpaca advises against
-   resending after a timeout. Calling `submit` again later repeats step 1, so a resend only
-   happens once the broker confirms it does not have the order, and always under the same id.
+   A 429 waits out the broker's `Retry-After` even when that is longer than the backoff cap;
+4. after an unknown outcome, looks the id up a few times with a pause (an interrupt during the
+   pause still reports the outcome as unknown);
+5. if it still isn't there, leaves the order unknown and sends nothing. Alpaca advises against
+   resending after a timeout. The id is remembered as unknown, so calling `submit` again only
+   looks it up and never sends, until `confirmAbsent` records that resending is safe; the resend
+   always uses the same id. That memory is in-process only, so whatever keeps orders in the
+   database must also keep the unknown state there and reconcile on start-up.
 
 ### Checks before an order is sent
 
@@ -84,10 +90,15 @@ Every order carries a client order id. `OrderSubmission`:
 
 - the account can't trade, or options are off;
 - buying to open needs level 2; selling to open needs level 1 and must be covered (calls by shares
-  held, puts by options buying power for the strike);
+  held that are not already covering a held short call or a working sell-to-open call order, puts
+  by options buying power for the strike);
 - several legs need level 3, at most 4 legs, one underlying, no contract twice, ratios with no
-  common factor, and every short leg covered by a long leg of the same right in the same order;
-- closing needs a position on the right side with enough contracts;
+  common factor, and every short leg covered by a long leg of the same right in the same order
+  that expires no earlier;
+- closing needs a position on the right side with enough contracts not already reserved by
+  working orders (Alpaca's `qty_available`);
+- a contract looks adjusted (a root ending in a digit, or a held position whose multiplier is not
+  100), since the checks assume 100-share contracts;
 - a debit exceeds options buying power;
 - it is a market order while the market is closed, opens a position in a contract expiring today
   after 3:30 p.m. New York time, or names an expired contract.

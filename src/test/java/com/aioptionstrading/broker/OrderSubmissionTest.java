@@ -10,9 +10,11 @@ import com.aioptionstrading.order.PositionEffect;
 import com.aioptionstrading.order.TimeInForce;
 import com.aioptionstrading.strategy.LegSide;
 import java.math.BigDecimal;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -22,6 +24,9 @@ import org.junit.jupiter.api.Test;
 
 class OrderSubmissionTest {
 
+    /** Monday 14 December 2026, 10:15 a.m. New York time. */
+    private static final Instant NOW = Instant.parse("2026-12-14T15:15:00Z");
+
     private static final BrokerOrderRequest REQUEST = new BrokerOrderRequest("aiot-7", OrderType.LIMIT, TimeInForce.DAY,
             new BigDecimal("1.00"), 1, List.of(new BrokerOrderRequest.Leg(OccSymbol.parse("SPY270115C00600000"),
                     LegSide.BUY, PositionEffect.OPEN, 1)));
@@ -30,7 +35,8 @@ class OrderSubmissionTest {
 
     private final ScriptedBroker broker = new ScriptedBroker();
     private final List<Duration> sleeps = new ArrayList<>();
-    private final OrderSubmission submission = new OrderSubmission(broker, 3, Duration.ofSeconds(2), sleeps::add);
+    private final OrderSubmission submission = new OrderSubmission(broker, 3, Duration.ofSeconds(2), sleeps::add,
+            Clock.fixed(NOW, ZoneOffset.UTC));
 
     @Test
     void sendsANewOrderOnce() {
@@ -113,6 +119,75 @@ class OrderSubmissionTest {
         assertThat(broker.lookups).isEmpty();
     }
 
+    @Test
+    void anIneligibleOrderIsNotSent() {
+        broker.lookups.add(Optional.empty());
+        broker.optionsLevel = OptionsLevel.COVERED;
+
+        assertThatThrownBy(() -> submission.submit(REQUEST))
+                .isInstanceOf(OrderNotEligibleException.class)
+                .hasMessageContaining("needs options level 2");
+        assertThat(broker.submits).isZero();
+    }
+
+    @Test
+    void anOrderWithAnUnknownOutcomeIsOnlyLookedUpUntilConfirmedAbsent() {
+        broker.lookups.add(Optional.empty());
+        broker.submitOutcomes.add(new BrokerException.OutcomeUnknown("timed out", 0, null));
+        broker.lookups.add(Optional.empty());
+        broker.lookups.add(Optional.empty());
+        broker.lookups.add(Optional.empty());
+        assertThatThrownBy(() -> submission.submit(REQUEST)).isInstanceOf(BrokerException.OutcomeUnknown.class);
+        assertThat(submission.isUnknown("aiot-7")).isTrue();
+
+        // Still not shown: submitting again only looks it up.
+        broker.lookups.add(Optional.empty());
+        assertThatThrownBy(() -> submission.submit(REQUEST))
+                .isInstanceOf(BrokerException.OutcomeUnknown.class)
+                .hasMessageContaining("not sent again until it is confirmed absent");
+        assertThat(broker.submits).isEqualTo(1);
+
+        // Once the decision is recorded, it may be sent again under the same id.
+        submission.confirmAbsent("aiot-7");
+        broker.lookups.add(Optional.empty());
+        broker.submitOutcomes.add(AT_BROKER);
+        assertThat(submission.submit(REQUEST).how()).isEqualTo(OrderSubmission.How.SENT);
+        assertThat(broker.submits).isEqualTo(2);
+        assertThat(submission.isUnknown("aiot-7")).isFalse();
+    }
+
+    @Test
+    void anUnknownOrderThatShowsUpLaterIsNoLongerUnknown() {
+        broker.lookups.add(Optional.empty());
+        broker.submitOutcomes.add(new BrokerException.OutcomeUnknown("timed out", 0, null));
+        broker.lookups.add(Optional.empty());
+        broker.lookups.add(Optional.empty());
+        broker.lookups.add(Optional.empty());
+        assertThatThrownBy(() -> submission.submit(REQUEST)).isInstanceOf(BrokerException.OutcomeUnknown.class);
+
+        broker.lookups.add(Optional.of(AT_BROKER));
+        assertThat(submission.reconcile("aiot-7")).contains(AT_BROKER);
+        assertThat(submission.isUnknown("aiot-7")).isFalse();
+    }
+
+    @Test
+    void anInterruptWhileReconcilingKeepsTheOutcomeUnknown() {
+        OrderSubmission interrupted = new OrderSubmission(broker, 3, Duration.ofSeconds(2), d -> {
+            throw new InterruptedException();
+        }, Clock.fixed(NOW, ZoneOffset.UTC));
+        broker.lookups.add(Optional.empty());
+        broker.submitOutcomes.add(new BrokerException.OutcomeUnknown("timed out", 0, null));
+        try {
+            assertThatThrownBy(() -> interrupted.submit(REQUEST))
+                    .isInstanceOf(BrokerException.OutcomeUnknown.class)
+                    .hasMessageContaining("its outcome is still unknown");
+            assertThat(Thread.currentThread().isInterrupted()).isTrue();
+            assertThat(interrupted.isUnknown("aiot-7")).isTrue();
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
     /** A broker whose answers are scripted in order. */
     static final class ScriptedBroker implements Broker {
 
@@ -120,6 +195,7 @@ class OrderSubmissionTest {
         final Deque<Object> submitOutcomes = new ArrayDeque<>();
         final List<BrokerOrderRequest> submitted = new ArrayList<>();
         int submits;
+        OptionsLevel optionsLevel = OptionsLevel.LONG;
 
         @Override
         @SuppressWarnings("unchecked")
@@ -152,17 +228,19 @@ class OrderSubmissionTest {
 
         @Override
         public BrokerAccount account() {
-            throw new UnsupportedOperationException();
+            return new BrokerAccount("acct", "PA3TEST", "USD", "ACTIVE", new BigDecimal("50000"),
+                    new BigDecimal("25000"), null, new BigDecimal("50000"), new BigDecimal("5000"), optionsLevel,
+                    optionsLevel, true, NOW);
         }
 
         @Override
         public List<BrokerPosition> positions() {
-            throw new UnsupportedOperationException();
+            return List.of();
         }
 
         @Override
         public List<BrokerOrder> openOrders() {
-            throw new UnsupportedOperationException();
+            return List.of();
         }
 
         @Override
@@ -192,7 +270,7 @@ class OrderSubmissionTest {
 
         @Override
         public MarketClock clock() {
-            throw new UnsupportedOperationException();
+            return new MarketClock(NOW, true, null, null);
         }
 
         @Override

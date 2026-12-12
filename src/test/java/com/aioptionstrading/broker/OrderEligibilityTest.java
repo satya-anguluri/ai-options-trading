@@ -92,7 +92,8 @@ class OrderEligibilityTest {
 
         assertThat(check(sellCall, level1, List.of(shares200), OPEN, MORNING).eligible()).isTrue();
         assertThat(check(sellCall, level1, List.of(shares150), OPEN, MORNING).reasons())
-                .containsExactly("Selling 2 AAPL270115C00200000 needs 200 shares of AAPL to cover it; 150 are held");
+                .containsExactly("Selling 2 AAPL270115C00200000 needs 200 shares of AAPL to cover it; 150 are held and 0 of them"
+                        + " already cover other calls");
     }
 
     @Test
@@ -186,7 +187,7 @@ class OrderEligibilityTest {
 
         assertThat(check(sellToClose, level1, List.of(longTwo), OPEN, MORNING).eligible()).isTrue();
         assertThat(check(sellToClose, level1, List.of(longOne), OPEN, MORNING).reasons())
-                .anyMatch(r -> r.contains("needs a long position of at least 2; the account holds 1"));
+                .anyMatch(r -> r.contains("needs a long position of at least 2 not already reserved by working orders; the account holds 1"));
         assertThat(check(sellToClose, level1, List.of(shortTwo), OPEN, MORNING).eligible()).isFalse();
         assertThat(check(buyToClose, level1, List.of(shortTwo), OPEN, MORNING).eligible()).isTrue();
         assertThat(check(buyToClose, level1, List.of(), OPEN, MORNING).eligible()).isFalse();
@@ -257,5 +258,83 @@ class OrderEligibilityTest {
                 List.of())).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> leg(C600, LegSide.BUY, PositionEffect.OPEN, 0))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    private static final OccSymbol AAPL_C210_FEB = OccSymbol.parse("AAPL270219C00210000");
+    private static final OccSymbol C600_FEB = OccSymbol.parse("SPY270219C00600000");
+    private static final OccSymbol C610_FEB = OccSymbol.parse("SPY270219C00610000");
+
+    @Test
+    void sharesAlreadyCoveringAShortCallAreNotCountedAgain() {
+        BrokerOrderRequest sellCall = limit("6.40", 1, leg(AAPL_C200, LegSide.SELL, PositionEffect.OPEN, 1));
+        BrokerAccount level1 = account(OptionsLevel.COVERED, "0", true);
+        BrokerPosition shares100 = new BrokerPosition("AAPL", null, 100, 1, null, null, null);
+        BrokerPosition shortCall = new BrokerPosition("AAPL270219C00210000", AAPL_C210_FEB, -1, 100, null, null, null);
+
+        assertThat(check(sellCall, level1, List.of(shares100, shortCall), OPEN, MORNING).reasons())
+                .anyMatch(r -> r.contains("100 are held and 100 of them already cover other calls"));
+        // A long call that expires no earlier covers the held short call, so the shares are free.
+        BrokerPosition longFebCall = new BrokerPosition("AAPL270219C00220000",
+                OccSymbol.parse("AAPL270219C00220000"), 1, 100, null, null, null);
+        assertThat(check(sellCall, level1, List.of(shares100, shortCall, longFebCall), OPEN, MORNING).eligible())
+                .isTrue();
+        // A long call that expires earlier does not.
+        BrokerPosition longJanCall = new BrokerPosition("AAPL270115C00220000",
+                OccSymbol.parse("AAPL270115C00220000"), 1, 100, null, null, null);
+        assertThat(check(sellCall, level1, List.of(shares100, shortCall, longJanCall), OPEN, MORNING).eligible())
+                .isFalse();
+    }
+
+    @Test
+    void sharesPromisedToAWorkingCallSaleAreNotCountedAgain() {
+        BrokerOrderRequest sellCall = limit("6.40", 1, leg(AAPL_C200, LegSide.SELL, PositionEffect.OPEN, 1));
+        BrokerAccount level1 = account(OptionsLevel.COVERED, "0", true);
+        BrokerPosition shares100 = new BrokerPosition("AAPL", null, 100, 1, null, null, null);
+        BrokerOrder working = new BrokerOrder("b-1", "aiot-0", "AAPL270219C00210000", "new",
+                com.aioptionstrading.order.OrderStatus.SUBMITTED, 1, 0, null, new BigDecimal("3.00"), null, null,
+                null, null, List.of(), "sell", "sell_to_open");
+        BrokerOrder workingClose = new BrokerOrder("b-2", "aiot-9", "AAPL270219C00210000", "new",
+                com.aioptionstrading.order.OrderStatus.SUBMITTED, 1, 0, null, new BigDecimal("3.00"), null, null,
+                null, null, List.of(), "sell", "sell_to_close");
+
+        assertThat(OrderEligibility.check(sellCall, level1, List.of(shares100), List.of(working), ALPACA, OPEN,
+                MORNING).reasons()).anyMatch(r -> r.contains("100 of them already cover other calls"));
+        assertThat(OrderEligibility.check(sellCall, level1, List.of(shares100), List.of(workingClose), ALPACA, OPEN,
+                MORNING).eligible()).isTrue();
+    }
+
+    @Test
+    void aLongLegThatExpiresBeforeTheShortDoesNotCoverIt() {
+        BrokerAccount level3 = account(OptionsLevel.SPREADS, "10000", true);
+        BrokerOrderRequest janLongFebShort = limit("1.00", 1, leg(C600, LegSide.BUY, PositionEffect.OPEN, 1),
+                leg(C610_FEB, LegSide.SELL, PositionEffect.OPEN, 1));
+        BrokerOrderRequest febLongJanShort = limit("1.00", 1, leg(C600_FEB, LegSide.BUY, PositionEffect.OPEN, 1),
+                leg(C610, LegSide.SELL, PositionEffect.OPEN, 1));
+
+        assertThat(check(janLongFebShort, level3).reasons())
+                .anyMatch(r -> r.contains("short call leg must be covered") && r.contains("expires no earlier"));
+        assertThat(check(febLongJanShort, level3).eligible()).isTrue();
+    }
+
+    @Test
+    void contractsReservedByWorkingOrdersCannotBeClosedAgain() {
+        BrokerOrderRequest sellToClose = limit("7.00", 2, leg(C600, LegSide.SELL, PositionEffect.CLOSE, 1));
+        BrokerPosition longTwoReserved = new BrokerPosition("SPY270115C00600000", C600, 2, 100, null, null, null, 0);
+
+        assertThat(check(sellToClose, account(OptionsLevel.COVERED, "0", true), List.of(longTwoReserved), OPEN,
+                MORNING).reasons()).anyMatch(r -> r.contains("the account holds 2, of which 0 are free"));
+    }
+
+    @Test
+    void adjustedContractsAreRefused() {
+        BrokerAccount level2 = account(OptionsLevel.LONG, "50000", true);
+        BrokerOrderRequest adjustedRoot = limit("1.00", 1,
+                leg(OccSymbol.parse("AAPL1270115C00200000"), LegSide.BUY, PositionEffect.OPEN, 1));
+        BrokerOrderRequest closeAdjusted = limit("1.00", 1, leg(AAPL_C200, LegSide.SELL, PositionEffect.CLOSE, 1));
+        BrokerPosition held = new BrokerPosition("AAPL270115C00200000", AAPL_C200, 1, 150, null, null, null);
+
+        assertThat(check(adjustedRoot, level2).reasons()).anyMatch(r -> r.contains("adjusted contract"));
+        assertThat(check(closeAdjusted, level2, List.of(held), OPEN, MORNING).reasons())
+                .anyMatch(r -> r.contains("adjusted contract"));
     }
 }
