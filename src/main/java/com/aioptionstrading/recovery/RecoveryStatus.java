@@ -12,8 +12,10 @@ import java.util.List;
  * @param outlayRecovered true only when the outlay is fully covered and every sale filled in balance
  * @param remainingBasis outlay not yet recovered; negative once proceeds exceed it
  * @param remainingUnits whole units still held
- * @param residualMaxLoss worst-case loss of what is still held, or {@code null} when unbounded
- * @param residualValue what closing the rest now would bring
+ * @param residualMaxLoss worst-case loss of what is still held, or {@code null} when unbounded or when
+ *     the legs are out of proportion
+ * @param residualValue what closing the rest now would bring, or {@code null} when the legs are out of
+ *     proportion
  * @param problems anything that stops recovery being claimed, such as a sale whose legs filled out of
  *     proportion
  */

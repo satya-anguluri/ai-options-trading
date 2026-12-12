@@ -36,13 +36,30 @@ class WithdrawalServiceTest {
         ledger.save(new CashLedgerEntry(a.getId(), CashEntryType.TRADE, Money.usd("800"), today.plusDays(1), now, now));
         long before = ledger.count();
 
-        assertThat(withdrawals.contributed(a.getId())).isEqualByComparingTo("9000");
+        // Gains of 3,300 cover the 1,000 withdrawn, so it counts as profit and principal stays 10,000.
+        assertThat(withdrawals.principal(a.getId(), new BigDecimal("12300"))).isEqualByComparingTo("10000");
         WithdrawalProposal p = withdrawals.propose(a.getId(), today, WithdrawalService.Claims.none(),
                 new BigDecimal("12300"), WithdrawalPolicy.defaults());
 
         assertThat(p.free()).isEqualByComparingTo("11500");
-        assertThat(p.withdraw()).isEqualByComparingTo("3300");
+        assertThat(p.withdraw()).isEqualByComparingTo("2300");
         assertThat(p.returnOfCapital()).isZero();
         assertThat(ledger.count()).isEqualTo(before);
+    }
+
+    @Test
+    void aProfitPayoutIsNotOfferedAgain() {
+        Account a = accounts.open("recovery-repeat", AccountOwnerType.INDIVIDUAL, null, Money.USD);
+        LocalDate today = LocalDate.of(2027, 3, 1);
+        Instant now = Instant.parse("2027-03-01T15:00:00Z");
+        ledger.save(new CashLedgerEntry(a.getId(), CashEntryType.DEPOSIT, Money.usd("10000"), today, now, now));
+        ledger.save(new CashLedgerEntry(a.getId(), CashEntryType.TRADE, Money.usd("2000"), today, now, now));
+        ledger.save(new CashLedgerEntry(a.getId(), CashEntryType.WITHDRAWAL, Money.usd("-2000"), today, now, now));
+
+        BigDecimal equity = new BigDecimal("10000");
+        assertThat(withdrawals.principal(a.getId(), equity)).isEqualByComparingTo("10000");
+        WithdrawalProposal p = withdrawals.propose(a.getId(), today, WithdrawalService.Claims.none(), equity,
+                WithdrawalPolicy.defaults());
+        assertThat(p.withdraw()).isZero();
     }
 }

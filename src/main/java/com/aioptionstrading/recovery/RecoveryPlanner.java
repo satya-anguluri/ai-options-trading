@@ -48,8 +48,9 @@ public final class RecoveryPlanner {
             return proposal(RecoveryProposal.Outcome.NOT_FEASIBLE, 0, BigDecimal.ZERO, false, p, objective, reasons);
         }
         BigDecimal needed = status.remainingBasis();
-        int units = needed.divide(perUnit, 0, RoundingMode.CEILING).intValue();
-        if (units <= sellable) {
+        BigDecimal unitsNeeded = needed.divide(perUnit, 0, RoundingMode.CEILING);
+        if (unitsNeeded.compareTo(BigDecimal.valueOf(sellable)) <= 0) {
+            int units = unitsNeeded.intValueExact();
             BigDecimal proceeds = perUnit.multiply(BigDecimal.valueOf(units));
             reasons.add("Selling " + units + " of " + status.remainingUnits() + " units at " + money(perUnit)
                     + " each brings " + money(proceeds) + ", covering the " + money(needed) + " still out");
@@ -77,7 +78,8 @@ public final class RecoveryPlanner {
     private RecoveryProposal proposal(RecoveryProposal.Outcome outcome, int units, BigDecimal proceeds, boolean recovers,
             RecoveringPosition p, RecoveryProposal.Objective objective, List<String> reasons) {
         int kept = p.remainingUnits() - units;
-        BigDecimal residual = p.maxLossPerUnit() == null ? null : p.maxLossPerUnit().multiply(BigDecimal.valueOf(kept));
+        BigDecimal residual = p.maxLossPerUnit() == null || p.unbalanced() ? null
+                : p.maxLossPerUnit().multiply(BigDecimal.valueOf(kept));
         return new RecoveryProposal(outcome, units, proceeds, recovers, kept, residual, objective, reasons,
                 policy.version());
     }

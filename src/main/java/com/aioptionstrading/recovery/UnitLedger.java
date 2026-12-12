@@ -52,7 +52,12 @@ public record UnitLedger(BigDecimal units, BigDecimal equity) {
         if (unitValue().signum() <= 0) {
             throw new IllegalStateException("Units have no value; new capital would dilute nothing fairly");
         }
-        return amount.divide(unitValue(), MC).setScale(6, RoundingMode.DOWN);
+        BigDecimal bought = amount.divide(unitValue(), MC).setScale(6, RoundingMode.DOWN);
+        if (bought.signum() == 0) {
+            throw new IllegalArgumentException("A contribution of " + amount.toPlainString()
+                    + " is too small to buy any units");
+        }
+        return bought;
     }
 
     public UnitLedger contribute(BigDecimal amount) {
@@ -69,7 +74,11 @@ public record UnitLedger(BigDecimal units, BigDecimal equity) {
         return new UnitLedger(left, left.signum() == 0 ? BigDecimal.ZERO : equity.subtract(paid));
     }
 
+    /** What {@code held} units are worth: held times equity over units, rounded only at the end. */
     public BigDecimal valueOf(BigDecimal held) {
-        return held.multiply(unitValue(), MC).setScale(2, RoundingMode.DOWN);
+        if (units.signum() == 0) {
+            return held.multiply(INITIAL_UNIT_VALUE).setScale(2, RoundingMode.DOWN);
+        }
+        return held.multiply(equity).divide(units, 2, RoundingMode.DOWN);
     }
 }

@@ -24,13 +24,23 @@ public class WithdrawalService {
         this.ledger = ledger;
     }
 
-    /** Contributed capital: deposits minus withdrawals, from the ledger. */
+    /**
+     * Principal still in the account. Withdrawals are counted against gains first: only the part of
+     * all withdrawals beyond every gain the account has made reduces principal. So a profit payout
+     * leaves principal whole and is not counted as profit a second time. This never overstates
+     * profit; when a withdrawal really was capital and gains came later, it understates it.
+     *
+     * @param equity what the account is worth now
+     */
     @Transactional(readOnly = true)
-    public BigDecimal contributed(long accountId) {
+    public BigDecimal principal(long accountId, BigDecimal equity) {
         Account account = accounts.require(accountId);
         String ccy = account.getBaseCurrency().getCurrencyCode();
-        return ledger.sumOfType(accountId, ccy, CashEntryType.DEPOSIT)
-                .add(ledger.sumOfType(accountId, ccy, CashEntryType.WITHDRAWAL));
+        BigDecimal deposits = ledger.sumOfType(accountId, ccy, CashEntryType.DEPOSIT);
+        BigDecimal withdrawn = ledger.sumOfType(accountId, ccy, CashEntryType.WITHDRAWAL).negate();
+        BigDecimal gains = equity.add(withdrawn).subtract(deposits).max(BigDecimal.ZERO);
+        BigDecimal capitalReturned = withdrawn.subtract(gains).max(BigDecimal.ZERO);
+        return deposits.subtract(capitalReturned);
     }
 
     /**
@@ -43,7 +53,7 @@ public class WithdrawalService {
         Account account = accounts.require(accountId);
         BigDecimal settled = ledger.settledBalance(accountId, account.getBaseCurrency().getCurrencyCode(), asOf);
         CashPosition cash = new CashPosition(settled, claims.collateral(), claims.pendingOrders(), claims.reserve(),
-                claims.obligations(), contributed(accountId), equity);
+                claims.obligations(), principal(accountId, equity), equity);
         return new WithdrawalPlanner(policy).plan(cash);
     }
 

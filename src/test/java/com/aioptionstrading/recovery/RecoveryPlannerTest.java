@@ -17,13 +17,16 @@ class RecoveryPlannerTest {
     static final OccSymbol SHORT_CALL = OccSymbol.parse("AAPL  270319C00220000");
     static final RecoveryPlanner PLANNER = new RecoveryPlanner(RecoveryPolicy.defaults());
 
+    static final List<PositionLeg> CALLS = List.of(new PositionLeg(CALL, 1));
+    static final List<PositionLeg> SPREAD = List.of(new PositionLeg(CALL, 1), new PositionLeg(SHORT_CALL, 1));
+
     static BigDecimal d(String v) {
         return new BigDecimal(v);
     }
 
     /** Ten long calls bought for $5 each ($500 a contract) plus $6.50 of costs. */
     static RecoveringPosition tenCalls(String closeValue) {
-        return new RecoveringPosition("p1", OPENED, 10, d("5006.50"), d("500"), d(closeValue), List.of());
+        return new RecoveringPosition("p1", OPENED, 10, d("5006.50"), d("500"), d(closeValue), CALLS, List.of());
     }
 
     static Sale sale(String gross, String costs, int contracts) {
@@ -71,7 +74,7 @@ class RecoveryPlannerTest {
 
     @Test
     void aSingleUnitCannotBeSplit() {
-        RecoveringPosition one = new RecoveringPosition("p", OPENED, 1, d("500"), d("500"), d("2000"), List.of());
+        RecoveringPosition one = new RecoveringPosition("p", OPENED, 1, d("500"), d("500"), d("2000"), CALLS, List.of());
 
         RecoveryProposal p = PLANNER.plan(one, OPENED.plusDays(5));
         assertThat(p.outcome()).isEqualTo(RecoveryProposal.Outcome.NOT_FEASIBLE);
@@ -119,7 +122,7 @@ class RecoveryPlannerTest {
 
     @Test
     void aSpreadWhoseLegsFilledOutOfProportionClaimsNoRecovery() {
-        RecoveringPosition spread = new RecoveringPosition("s", OPENED, 10, d("3000"), d("300"), d("900"), List.of());
+        RecoveringPosition spread = new RecoveringPosition("s", OPENED, 10, d("3000"), d("300"), d("900"), SPREAD, List.of());
         Sale lopsided = new Sale(Instant.parse("2027-02-01T15:00:00Z"), d("3600"), d("5"),
                 List.of(new LegFill(CALL, 1, 4), new LegFill(SHORT_CALL, 1, 3)));
 
@@ -129,8 +132,50 @@ class RecoveryPlannerTest {
         assertThat(after.remainingUnits()).isEqualTo(7);
         assertThat(after.status().outlayRecovered()).isFalse();
         assertThat(after.status().problems()).hasSize(1);
-        assertThat(PLANNER.plan(after, OPENED.plusDays(30)).outcome())
-                .isEqualTo(RecoveryProposal.Outcome.UNBALANCED);
+        assertThat(after.status().residualMaxLoss()).isNull();
+        assertThat(after.status().residualValue()).isNull();
+        RecoveryProposal p = PLANNER.plan(after, OPENED.plusDays(30));
+        assertThat(p.outcome()).isEqualTo(RecoveryProposal.Outcome.UNBALANCED);
+        assertThat(p.residualMaxLoss()).isNull();
+    }
+
+    @Test
+    void aMakeupFillThatEvensTheLegsClearsTheImbalance() {
+        RecoveringPosition spread = new RecoveringPosition("s", OPENED, 10, d("3000"), d("300"), d("900"), SPREAD,
+                List.of());
+        Instant t = Instant.parse("2027-02-01T15:00:00Z");
+        RecoveringPosition after = spread
+                .sell(new Sale(t, d("3600"), d("5"), List.of(new LegFill(CALL, 1, 4), new LegFill(SHORT_CALL, 1, 3))))
+                .sell(new Sale(t.plusSeconds(60), d("-10"), d("1"), List.of(new LegFill(SHORT_CALL, 1, 1))));
+
+        assertThat(after.unbalanced()).isFalse();
+        assertThat(after.soldUnits()).isEqualTo(4);
+        assertThat(after.status().problems()).isEmpty();
+        assertThat(after.status().residualMaxLoss()).isEqualByComparingTo("1800");
+    }
+
+    @Test
+    void aLegLeftOutOfAFillCountsAsUnfilled() {
+        RecoveringPosition spread = new RecoveringPosition("s", OPENED, 10, d("3000"), d("300"), d("900"), SPREAD,
+                List.of());
+        RecoveringPosition after = spread.sell(new Sale(Instant.parse("2027-02-01T15:00:00Z"), d("2000"), d("3"),
+                List.of(new LegFill(CALL, 1, 4))));
+
+        assertThat(after.soldUnits()).isZero();
+        assertThat(after.unbalanced()).isTrue();
+        assertThat(PLANNER.plan(after, OPENED.plusDays(30)).outcome()).isEqualTo(RecoveryProposal.Outcome.UNBALANCED);
+        assertThatThrownBy(() -> spread.sell(new Sale(Instant.parse("2027-02-01T15:00:00Z"), d("1"), d("0"),
+                List.of(new LegFill(OccSymbol.parse("AAPL  270319P00180000"), 1, 1)))))
+                .hasMessageContaining("not a leg");
+    }
+
+    @Test
+    void aHugeUnitCountIsNotFeasibleRatherThanWrappingAround() {
+        RecoveringPosition tiny = new RecoveringPosition("t", OPENED, 10, d("3000"), d("500"), d("0.000001"), CALLS,
+                List.of());
+        RecoveryProposal p = PLANNER.plan(tiny, OPENED.plusDays(5));
+        assertThat(p.outcome()).isEqualTo(RecoveryProposal.Outcome.NOT_FEASIBLE);
+        assertThat(p.unitsToSell()).isZero();
     }
 
     @Test
@@ -143,7 +188,7 @@ class RecoveryPlannerTest {
 
     @Test
     void anUnboundedPositionReportsNoMaxLoss() {
-        RecoveringPosition naked = new RecoveringPosition("n", OPENED, 4, d("800"), null, d("600"), List.of());
+        RecoveringPosition naked = new RecoveringPosition("n", OPENED, 4, d("800"), null, d("600"), CALLS, List.of());
         RecoveryProposal p = PLANNER.plan(naked, OPENED.plusDays(1));
         assertThat(p.unitsToSell()).isEqualTo(2);
         assertThat(p.residualMaxLoss()).isNull();
@@ -151,7 +196,7 @@ class RecoveryPlannerTest {
 
     @Test
     void rejectsImpossiblePositions() {
-        assertThatThrownBy(() -> new RecoveringPosition("c", OPENED, 2, d("-100"), d("1"), d("1"), List.of()))
+        assertThatThrownBy(() -> new RecoveringPosition("c", OPENED, 2, d("-100"), d("1"), d("1"), CALLS, List.of()))
                 .hasMessageContaining("debit");
         assertThatThrownBy(() -> tenCalls("100").sell(sale("1", "0", 11)))
                 .hasMessageContaining("more units");

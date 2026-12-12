@@ -12,8 +12,8 @@ import java.util.stream.Stream;
  * @param pendingOrders cash reserved for orders not yet filled
  * @param reserve cash the operator keeps aside on purpose
  * @param obligations known payments still due, such as fees, assignment or taxes set aside
- * @param contributed everything deposited minus everything withdrawn, so profit can be told apart
- *     from the operator's own money
+ * @param contributed the operator's own money still in the account (see
+ *     {@link WithdrawalService#principal}), so profit can be told apart from it
  * @param equity what the whole account is worth now, positions included
  */
 public record CashPosition(BigDecimal settledCash, BigDecimal collateral, BigDecimal pendingOrders, BigDecimal reserve,

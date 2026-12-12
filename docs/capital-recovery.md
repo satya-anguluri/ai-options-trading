@@ -32,7 +32,9 @@ changes the proposal: a position behind target is not sold faster or added to.
 
 Account level, separate from any one position. `CashPosition` takes settled cash, collateral,
 pending orders, a deliberate reserve, known obligations, contributed capital and equity. Free cash
-is settled cash minus every claim. Profit is equity over contributed capital.
+is settled cash minus every claim. Profit is equity over principal still in the account. Withdrawals
+count against gains first, so a profit payout does not shrink principal and is never counted as
+profit twice; only withdrawals beyond every gain made count as return of capital.
 
 `WithdrawalPlanner` with `WithdrawalPolicy` (default `withdrawal-v1`: 50% of free cash, profit
 only, $100 minimum) splits free cash into a proposed withdrawal and what stays to reinvest, and

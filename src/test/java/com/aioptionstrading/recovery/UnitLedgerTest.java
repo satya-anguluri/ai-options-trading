@@ -48,4 +48,12 @@ class UnitLedgerTest {
                 .hasMessageContaining("redeem");
         assertThatThrownBy(() -> UnitLedger.empty().revalue(d("5"))).isInstanceOf(IllegalStateException.class);
     }
+
+    @Test
+    void redeemingEverythingPaysEveryCentAndDustIsRefused() {
+        UnitLedger l = new UnitLedger(new BigDecimal("3"), new BigDecimal("10"));
+        assertThat(l.valueOf(new BigDecimal("3"))).isEqualByComparingTo("10.00");
+        assertThatThrownBy(() -> new UnitLedger(new BigDecimal("1"), new BigDecimal("20000"))
+                .contribute(new BigDecimal("0.01"))).hasMessageContaining("too small");
+    }
 }
