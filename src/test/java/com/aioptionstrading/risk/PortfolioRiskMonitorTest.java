@@ -48,6 +48,35 @@ class PortfolioRiskMonitorTest {
                 .containsExactly(RiskBreach.Kind.STATE_UNKNOWN);
         assertThat(monitor.assess(s, null, NOW.plusSeconds(600)).hard()).extracting(RiskBreach::kind)
                 .containsExactly(RiskBreach.Kind.STATE_STALE);
+        assertThat(monitor.assess(s, null, NOW.minusSeconds(3600)).hard()).extracting(RiskBreach::kind)
+                .containsExactly(RiskBreach.Kind.STATE_STALE);
+    }
+
+    @Test
+    void dailyLossUsesCurrentEquityLikeTheGuardianAndHaltsAtTheBoundary() {
+        // 3,000 lost leaving 100,000: 3.0% of current equity, the same figure CapitalGuardian stops at.
+        RiskAssessment a = monitor.assess(state(List.of(), "100000", "103000", "-3000"), null, NOW);
+        assertThat(a.hard()).extracting(RiskBreach::kind).contains(RiskBreach.Kind.DAILY_LOSS);
+        assertThat(monitor.assess(state(List.of(), "100000", "103000", "-2999"), null, NOW).hard())
+                .extracting(RiskBreach::kind).doesNotContain(RiskBreach.Kind.DAILY_LOSS);
+    }
+
+    @Test
+    void oneOversizedPositionIsASoftBreachEvenWithinConcentrationLimits() {
+        Exposure leg1 = new Exposure("XYZ", "Tech", "megacap", d("2000"), d("20"), d("5"), d("250"), "pos-1");
+        Exposure leg2 = new Exposure("XYZ", "Tech", "megacap", d("1000"), d("20"), d("5"), d("250"), "pos-1");
+        RiskAssessment a = monitor.assess(state(List.of(leg1, leg2), "100000", "100000", "0"), null, NOW);
+        assertThat(a.hard()).isEmpty();
+        assertThat(a.soft()).extracting(RiskBreach::kind, RiskBreach::scope).containsExactly(
+                org.assertj.core.groups.Tuple.tuple(RiskBreach.Kind.POSITION_LOSS, "pos-1"));
+        assertThat(a.soft().get(0).detail()).isEqualTo("Worst-case loss in position pos-1 is 3.0% of equity");
+    }
+
+    @Test
+    void maintenanceShortfallWithoutACashLoanIsHard() {
+        MarginUsage m = new MarginUsage(true, d("0"), d("0"), d("40000"), d("30000"));
+        assertThat(monitor.assess(state(List.of(), "100000", "100000", "0"), m, NOW).hard())
+                .extracting(RiskBreach::kind).containsExactly(RiskBreach.Kind.MAINTENANCE_CUSHION);
     }
 
     @Test
@@ -56,7 +85,7 @@ class PortfolioRiskMonitorTest {
         assertThat(a.hard()).extracting(RiskBreach::kind)
                 .containsExactly(RiskBreach.Kind.DRAWDOWN, RiskBreach.Kind.DAILY_LOSS);
         assertThat(a.hard().get(0).detail()).isEqualTo("Drawdown from peak is 16.0%");
-        assertThat(a.hard().get(1).actual()).isEqualByComparingTo("0.034483");
+        assertThat(a.hard().get(1).actual()).isEqualByComparingTo("0.035714");
     }
 
     @Test

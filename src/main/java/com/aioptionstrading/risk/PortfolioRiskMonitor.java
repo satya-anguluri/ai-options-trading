@@ -42,7 +42,11 @@ public final class PortfolioRiskMonitor {
                     "The platform and the broker disagree about the account"));
         }
         Duration age = Duration.between(state.asOf(), now);
-        if (age.compareTo(policy.maxStateAge()) > 0) {
+        if (age.isNegative()) {
+            out.add(new RiskBreach(RiskBreach.Kind.STATE_STALE, RiskBreach.Severity.HARD, "portfolio",
+                    BigDecimal.ZERO, BigDecimal.valueOf(age.toSeconds()),
+                    "Risk state is dated " + age.negated().toSeconds() + "s in the future"));
+        } else if (age.compareTo(policy.maxStateAge()) > 0) {
             out.add(new RiskBreach(RiskBreach.Kind.STATE_STALE, RiskBreach.Severity.HARD, "portfolio",
                     BigDecimal.valueOf(policy.maxStateAge().toSeconds()), BigDecimal.valueOf(age.toSeconds()),
                     "Risk state is " + age.toSeconds() + "s old"));
@@ -54,6 +58,8 @@ public final class PortfolioRiskMonitor {
             return new RiskAssessment(now, version, out);
         }
         portfolioLimits(state, equity, out);
+        concentration(state, equity, Exposure::positionId, RiskBreach.Kind.POSITION_LOSS,
+                policy.maxLossPerPosition(), out);
         concentration(state, equity, Exposure::underlying, RiskBreach.Kind.UNDERLYING_CONCENTRATION,
                 policy.maxLossPerUnderlying(), out);
         concentration(state, equity, Exposure::sector, RiskBreach.Kind.SECTOR_CONCENTRATION,
@@ -72,9 +78,9 @@ public final class PortfolioRiskMonitor {
                         policy.maxDrawdown(), drawdown, "Drawdown from peak is " + pct(drawdown)));
             }
         }
-        BigDecimal dayStart = equity.subtract(s.pnlToday());
-        if (s.pnlToday().signum() < 0 && dayStart.signum() > 0) {
-            BigDecimal loss = s.pnlToday().negate().divide(dayStart, 6, RoundingMode.HALF_UP);
+        // Same measure as CapitalGuardian: today's loss as a share of current equity.
+        if (s.pnlToday().signum() < 0) {
+            BigDecimal loss = s.pnlToday().negate().divide(equity, 6, RoundingMode.HALF_EVEN);
             if (loss.compareTo(policy.maxDailyLoss()) >= 0) {
                 out.add(new RiskBreach(RiskBreach.Kind.DAILY_LOSS, RiskBreach.Severity.HARD, "portfolio",
                         policy.maxDailyLoss(), loss, "Loss today is " + pct(loss)));
@@ -118,30 +124,31 @@ public final class PortfolioRiskMonitor {
             BigDecimal share = loss.divide(equity, 6, RoundingMode.HALF_UP);
             if (share.compareTo(limit) > 0) {
                 out.add(new RiskBreach(kind, RiskBreach.Severity.SOFT, k, limit, share,
-                        "Worst-case loss in " + k + " is " + pct(share) + " of equity"));
+                        "Worst-case loss in " + (kind == RiskBreach.Kind.POSITION_LOSS ? "position " : "") + k
+                                + " is " + pct(share) + " of equity"));
             }
         });
     }
 
     private void financing(MarginUsage m, BigDecimal equity, List<RiskBreach> out) {
-        if (m.borrowed().signum() == 0) {
-            return;
+        if (m.borrowed().signum() > 0) {
+            if (!m.enabled()) {
+                out.add(new RiskBreach(RiskBreach.Kind.UNAUTHORIZED_BORROWING, RiskBreach.Severity.HARD, "account",
+                        BigDecimal.ZERO, m.borrowed(), "The account is borrowing although margin is not turned on"));
+                return;
+            }
+            BigDecimal share = m.borrowed().divide(equity, 6, RoundingMode.HALF_UP);
+            if (share.compareTo(financing.maxBorrowedFraction()) > 0) {
+                out.add(new RiskBreach(RiskBreach.Kind.BORROWING, RiskBreach.Severity.SOFT, "account",
+                        financing.maxBorrowedFraction(), share, "Borrowing is " + pct(share) + " of equity"));
+            }
+            if (m.annualRate().compareTo(financing.maxAnnualRate()) > 0) {
+                out.add(new RiskBreach(RiskBreach.Kind.FINANCING_RATE, RiskBreach.Severity.SOFT, "account",
+                        financing.maxAnnualRate(), m.annualRate(), "Loan rate is " + pct(m.annualRate())
+                                + ", costing " + m.dailyInterest().toPlainString() + " a day"));
+            }
         }
-        if (!m.enabled()) {
-            out.add(new RiskBreach(RiskBreach.Kind.UNAUTHORIZED_BORROWING, RiskBreach.Severity.HARD, "account",
-                    BigDecimal.ZERO, m.borrowed(), "The account is borrowing although margin is not turned on"));
-            return;
-        }
-        BigDecimal share = m.borrowed().divide(equity, 6, RoundingMode.HALF_UP);
-        if (share.compareTo(financing.maxBorrowedFraction()) > 0) {
-            out.add(new RiskBreach(RiskBreach.Kind.BORROWING, RiskBreach.Severity.SOFT, "account",
-                    financing.maxBorrowedFraction(), share, "Borrowing is " + pct(share) + " of equity"));
-        }
-        if (m.annualRate().compareTo(financing.maxAnnualRate()) > 0) {
-            out.add(new RiskBreach(RiskBreach.Kind.FINANCING_RATE, RiskBreach.Severity.SOFT, "account",
-                    financing.maxAnnualRate(), m.annualRate(), "Loan rate is " + pct(m.annualRate())
-                            + ", costing " + m.dailyInterest().toPlainString() + " a day"));
-        }
+        // Short options carry a maintenance requirement even without a cash loan.
         BigDecimal cushion = m.maintenanceCushion();
         if (cushion != null && cushion.compareTo(financing.minMaintenanceCushion()) < 0) {
             out.add(new RiskBreach(RiskBreach.Kind.MAINTENANCE_CUSHION, RiskBreach.Severity.HARD, "account",

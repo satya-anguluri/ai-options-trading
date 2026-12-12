@@ -21,6 +21,7 @@ public record RiskBreach(Kind kind, Severity severity, String scope, BigDecimal 
         STATE_STALE,
         DRAWDOWN,
         DAILY_LOSS,
+        POSITION_LOSS,
         UNDERLYING_CONCENTRATION,
         SECTOR_CONCENTRATION,
         CORRELATED_CONCENTRATION,
