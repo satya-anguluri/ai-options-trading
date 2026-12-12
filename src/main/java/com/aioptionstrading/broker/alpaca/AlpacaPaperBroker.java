@@ -205,10 +205,17 @@ public class AlpacaPaperBroker implements Broker {
 
     @Override
     public List<BrokerOrder> openOrders() {
+        // Options only: the account may also hold share or crypto orders with fractional
+        // quantities, which this options platform neither reads nor places.
         JsonNode rows = client.get("/v2/orders", query("status", "open", "nested", "true", "limit", 500,
-                "direction", "desc"));
+                "direction", "desc", "asset_class", "us_option"));
         List<BrokerOrder> orders = new ArrayList<>();
-        rows.forEach(o -> orders.add(order(o)));
+        for (JsonNode o : rows) {
+            String assetClass = text(o, "asset_class");
+            if (assetClass == null || "us_option".equals(assetClass)) {
+                orders.add(order(o));
+            }
+        }
         return orders;
     }
 
@@ -232,7 +239,19 @@ public class AlpacaPaperBroker implements Broker {
 
     @Override
     public BrokerOrder submit(BrokerOrderRequest request) {
-        return order(client.post("/v2/orders", body(request)));
+        return acknowledged("POST /v2/orders", client.post("/v2/orders", body(request)));
+    }
+
+    /**
+     * Reads the order a write returned. The broker has accepted the write by now, so a reply that
+     * can't be read leaves the outcome unknown rather than failed, and the order must be looked up.
+     */
+    private static BrokerOrder acknowledged(String what, JsonNode reply) {
+        try {
+            return order(reply);
+        } catch (BrokerException.Unavailable e) {
+            throw new BrokerException.OutcomeUnknown("Unreadable reply to " + what, 200, e);
+        }
     }
 
     static Map<String, Object> body(BrokerOrderRequest request) {
@@ -285,7 +304,8 @@ public class AlpacaPaperBroker implements Broker {
         if (replacement.timeInForce() != null) {
             body.put("time_in_force", timeInForce(replacement.timeInForce()));
         }
-        return order(client.patch("/v2/orders/" + orderId(brokerOrderId), body));
+        String path = "/v2/orders/" + orderId(brokerOrderId);
+        return acknowledged("PATCH " + path, client.patch(path, body));
     }
 
     @Override

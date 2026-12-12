@@ -135,7 +135,15 @@ class AlpacaClient {
 
             int status = response.status();
             if (status >= 200 && status < 300) {
-                return new Reply(status, parse(what, response));
+                try {
+                    return new Reply(status, parse(what, response));
+                } catch (BrokerException.Unavailable e) {
+                    if (retry == Retry.WRITE) {
+                        // The broker accepted the request but its reply can't be read.
+                        throw new BrokerException.OutcomeUnknown("Unreadable reply to " + what, status, e);
+                    }
+                    throw e;
+                }
             }
             if (status == 429) {
                 if (attempt >= properties.maxRetries()) {

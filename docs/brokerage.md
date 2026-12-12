@@ -41,7 +41,7 @@ Startup stops with a clear message if `ALPACA_ENABLED=true` and any of these hol
 | Equity, cash, buying power, options buying power | `GET /v2/account` | Alpaca does not report settled cash, so `settledCash` is empty. |
 | Options permissions | `GET /v2/account` | `options_trading_level` (what the account can trade now) and `options_approved_level`, mapped to `OptionsLevel` 0 to 3. |
 | Positions | `GET /v2/positions` | Quantities are signed (short is negative). Positions carry no multiplier, so each option's multiplier is read from `GET /v2/options/contracts/{symbol}`. Fractional shares round down. |
-| Orders | `GET /v2/orders`, `/v2/orders/{id}`, `/v2/orders:by_client_order_id` | Multi-leg orders are read with `nested=true` so each leg order and its fills are visible. |
+| Orders | `GET /v2/orders`, `/v2/orders/{id}`, `/v2/orders:by_client_order_id` | Multi-leg orders are read with `nested=true` so each leg order and its fills are visible. Open orders are listed for options only (`asset_class=us_option`), so share or crypto orders in the same account, which can have fractional quantities, are left out. |
 | Fills | `GET /v2/account/activities/FILL?order_id=...` | Read for the order and each leg order, paged, each execution counted once. Partial fills carry cumulative and remaining quantity. |
 | Exercises, assignments, expiries | `GET /v2/account/activities?category=non_trade_activity` | `OPASN`, `OPEXP`, `OPTRD` and exercise, which Alpaca's docs spell both `OPEXC` and `OPXRC`; both are accepted. |
 | Market clock and calendar | `GET /v2/clock`, `GET /v2/calendar` | Session times in New York time, early closes flagged. |
@@ -71,7 +71,8 @@ Every order carries a client order id. `OrderSubmission`:
 
 1. looks the id up first, and returns the broker's order without sending if it is already there;
 2. sends it once. A timeout, network error or 5xx on a send is **not** retried, because the order
-   may have arrived. A 429 is retried, since the broker turned the request away;
+   may have arrived. A success reply that is empty or can't be read counts as unknown too. A 429
+   is retried, since the broker turned the request away;
 3. after an unknown outcome, looks the id up a few times with a pause;
 4. if it still isn't there, leaves the order unknown and sends nothing. Alpaca advises against
    resending after a timeout. Calling `submit` again later repeats step 1, so a resend only

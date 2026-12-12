@@ -81,4 +81,20 @@ class AlpacaPaperLifecycleTest {
         assertThat(fills.stream().filter(f -> f.symbol().equals("SPY270115C00610000")).mapToInt(BrokerFill::quantity)
                 .sum()).isEqualTo(3);
     }
+
+    @Test
+    void anEmptyReplyToTheOrderIsReconciledNotResent() {
+        FakeHttp http = new FakeHttp()
+                .then(status(404, "{\"message\":\"order not found\"}"))
+                .then(AlpacaTestSupport.ok(""))
+                .thenFixture("order-mleg-partial.json");
+        FakeClock clock = new FakeClock(NOW);
+        OrderSubmission submission = new OrderSubmission(broker(http, clock), 3, Duration.ofSeconds(2),
+                clock.sleeper());
+
+        OrderSubmission.Result result = submission.submit(AlpacaPaperBrokerTest.spread(new BigDecimal("1.90")));
+
+        assertThat(result.how()).isEqualTo(OrderSubmission.How.RECONCILED);
+        assertThat(http.sent).filteredOn(s -> s.method().equals("POST")).hasSize(1);
+    }
 }

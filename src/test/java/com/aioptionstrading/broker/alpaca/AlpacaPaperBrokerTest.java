@@ -194,7 +194,60 @@ class AlpacaPaperBrokerTest {
         List<BrokerOrder> orders = broker.openOrders();
 
         assertThat(orders).hasSize(2);
-        assertThat(http.last().query()).contains("status=open").contains("nested=true");
+        assertThat(http.last().query()).contains("status=open").contains("nested=true")
+                .contains("asset_class=us_option");
+    }
+
+    @Test
+    void openOrdersIgnoreFractionalShareAndCryptoOrdersInTheSameAccount() throws Exception {
+        JsonNode options = JSON.readTree(fixture("orders-open.json"));
+        String mixed = "[" + options.get(0) + ","
+                + "{\"id\":\"s-1\",\"client_order_id\":\"manual-1\",\"symbol\":\"AAPL\","
+                + "\"asset_class\":\"us_equity\",\"qty\":\"0.5\",\"filled_qty\":\"0\",\"status\":\"new\"},"
+                + "{\"id\":\"c-1\",\"client_order_id\":\"manual-2\",\"symbol\":\"BTC/USD\","
+                + "\"asset_class\":\"crypto\",\"qty\":\"0.0012\",\"filled_qty\":\"0.0003\",\"status\":\"partially_filled\"},"
+                + options.get(1) + "]";
+        http.then(AlpacaTestSupport.ok(mixed));
+
+        List<BrokerOrder> orders = broker.openOrders();
+
+        assertThat(orders).extracting(BrokerOrder::clientOrderId)
+                .containsExactly(options.get(0).get("client_order_id").asText(),
+                        options.get(1).get("client_order_id").asText());
+    }
+
+    @Test
+    void anAcceptedOrderWhoseReplyCannotBeReadHasAnUnknownOutcome() {
+        BrokerOrderRequest request = new BrokerOrderRequest("aiot-paper-0001", OrderType.LIMIT, TimeInForce.DAY,
+                new BigDecimal("6.25"), 2, List.of(new BrokerOrderRequest.Leg(
+                        OccSymbol.parse("AAPL270115C00200000"), LegSide.BUY, PositionEffect.OPEN, 1)));
+        http.then(AlpacaTestSupport.ok(""))
+                .then(AlpacaTestSupport.ok("{not json"))
+                .then(AlpacaTestSupport.ok("{\"status\":\"accepted\"}"));
+
+        for (int i = 0; i < 3; i++) {
+            assertThatThrownBy(() -> broker.submit(request))
+                    .isInstanceOf(BrokerException.OutcomeUnknown.class);
+        }
+        assertThat(http.sent).hasSize(3).allMatch(s -> s.method().equals("POST"));
+    }
+
+    @Test
+    void anAcceptedReplacementWhoseReplyCannotBeReadHasAnUnknownOutcome() {
+        http.thenFixture("order-single-new.json").then(AlpacaTestSupport.ok(""));
+
+        assertThatThrownBy(() -> broker.replace("61e69015-8549-4bfd-b9c3-01e75843f47d",
+                new Replacement("aiot-paper-0001-r1", null, new BigDecimal("6.40"), null)))
+                .isInstanceOf(BrokerException.OutcomeUnknown.class);
+        assertThat(http.last().method()).isEqualTo("PATCH");
+    }
+
+    @Test
+    void anUnreadableReplyToAReadIsStillJustUnavailable() {
+        http.then(AlpacaTestSupport.ok("{not json"));
+
+        assertThatThrownBy(broker::account).isInstanceOf(BrokerException.Unavailable.class)
+                .isNotInstanceOf(BrokerException.OutcomeUnknown.class);
     }
 
     @Test
