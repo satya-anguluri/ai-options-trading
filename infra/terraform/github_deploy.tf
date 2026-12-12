@@ -2,8 +2,10 @@
 # no AWS keys are stored in GitHub. Only jobs of github_repository running in github_environment
 # can assume it; protect that environment with required reviewers so each deploy is approved.
 #
-# The role can change most of this stack, including IAM roles named after it, so treat approving a
-# deploy like running `terraform apply` yourself.
+# The role can change most of this stack, so treat approving a deploy like running `terraform apply`
+# yourself. It cannot raise its own access: it may not change itself, and any role it creates or
+# gives permissions to must carry the app permissions boundary below, which caps that role at what
+# the app's tasks need. Changes to the deploy role or the boundary are applied from your machine.
 
 data "aws_caller_identity" "current" {}
 
@@ -13,6 +15,43 @@ locals {
   github_oidc_arn     = "arn:aws:iam::${data.aws_caller_identity.current.account_id}:oidc-provider/${local.github_oidc_url}"
   github_role_name    = "${local.name}-github-deploy"
   github_role_pattern = "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/${local.name}-*"
+  github_role_arn     = "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/${local.github_role_name}"
+  app_boundary_arn    = local.github_deploy ? aws_iam_policy.app_boundary[0].arn : null
+}
+
+# The most any app role can be allowed: pull the image, write its logs and read the app's secrets.
+data "aws_iam_policy_document" "app_boundary" {
+  count = local.github_deploy ? 1 : 0
+
+  statement {
+    sid = "PullImage"
+    actions = [
+      "ecr:BatchCheckLayerAvailability",
+      "ecr:BatchGetImage",
+      "ecr:GetAuthorizationToken",
+      "ecr:GetDownloadUrlForLayer",
+    ]
+    resources = ["*"]
+  }
+
+  statement {
+    sid       = "WriteLogs"
+    actions   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+    resources = ["${aws_cloudwatch_log_group.app.arn}:*"]
+  }
+
+  statement {
+    sid       = "ReadAppSecrets"
+    actions   = ["secretsmanager:GetSecretValue"]
+    resources = local.app_secret_arns
+  }
+}
+
+resource "aws_iam_policy" "app_boundary" {
+  count       = local.github_deploy ? 1 : 0
+  name        = "${local.name}-app-boundary"
+  description = "Caps the app's IAM roles so the GitHub deploy role cannot use them to gain access."
+  policy      = data.aws_iam_policy_document.app_boundary[0].json
 }
 
 resource "aws_iam_openid_connect_provider" "github" {
@@ -89,22 +128,69 @@ data "aws_iam_policy_document" "github_deploy" {
     resources = ["*"]
   }
 
+  # Roles may only be created or given permissions with the app boundary attached.
   statement {
-    sid = "StackRoles"
+    sid = "BoundedStackRoles"
     actions = [
       "iam:AttachRolePolicy",
       "iam:CreateRole",
-      "iam:DeleteRole",
       "iam:DeleteRolePolicy",
       "iam:DetachRolePolicy",
-      "iam:PassRole",
       "iam:PutRolePolicy",
+    ]
+    resources = [local.github_role_pattern]
+
+    condition {
+      test     = "StringEquals"
+      variable = "iam:PermissionsBoundary"
+      values   = [local.app_boundary_arn]
+    }
+  }
+
+  statement {
+    sid = "StackRoles"
+    actions = [
+      "iam:DeleteRole",
       "iam:TagRole",
       "iam:UntagRole",
       "iam:UpdateAssumeRolePolicy",
       "iam:UpdateRole",
     ]
     resources = [local.github_role_pattern]
+  }
+
+  statement {
+    sid       = "PassRolesToTasks"
+    actions   = ["iam:PassRole"]
+    resources = [local.github_role_pattern]
+
+    condition {
+      test     = "StringEquals"
+      variable = "iam:PassedToService"
+      values   = ["ecs-tasks.amazonaws.com"]
+    }
+  }
+
+  # The deploy role matches the pattern above, so it is shut out of changing itself.
+  statement {
+    sid    = "NotItself"
+    effect = "Deny"
+    actions = [
+      "iam:AttachRolePolicy",
+      "iam:DeleteRole",
+      "iam:DeleteRolePermissionsBoundary",
+      "iam:DeleteRolePolicy",
+      "iam:DetachRolePolicy",
+      "iam:PassRole",
+      "iam:PutRolePermissionsBoundary",
+      "iam:PutRolePolicy",
+      "iam:TagRole",
+      "iam:UntagRole",
+      "iam:UpdateAssumeRolePolicy",
+      "iam:UpdateRole",
+      "iam:UpdateRoleDescription",
+    ]
+    resources = [local.github_role_arn]
   }
 
   statement {

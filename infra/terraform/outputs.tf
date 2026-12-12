@@ -37,3 +37,23 @@ output "github_deploy_role_arn" {
   description = "Role GitHub Actions assumes to deploy; set it as the AWS_DEPLOY_ROLE_ARN variable."
   value       = local.github_deploy ? aws_iam_role.github_deploy[0].arn : null
 }
+
+output "container_image" {
+  description = "The image last applied; pass it back with -var when applying from your machine."
+  value       = var.container_image
+}
+
+output "ecs_cluster_name" {
+  description = "ECS cluster that runs the app."
+  value       = aws_ecs_cluster.this.name
+}
+
+output "ecs_service_name" {
+  description = "ECS service that runs the app."
+  value       = aws_ecs_service.app.name
+}
+
+output "task_definition_arn" {
+  description = "Task definition revision the service should be running."
+  value       = aws_ecs_task_definition.app.arn
+}
