@@ -94,3 +94,10 @@ integrations:
 # SHA-256 (hex) of a token you generated; the token itself never goes in config. See docs/security.md.
 security:
   bootstrap-admin-token-sha256: ${SECURITY_BOOTSTRAP_ADMIN_TOKEN_SHA256:}
+
+# Governance review (Capstead). Until a verified Capstead adapter exists, a stub stands in and says
+# so. GOVERNANCE_REQUIRED=true makes new risk wait for approval; it is always on while live trading
+# is enabled, and a stub approval never counts then. See docs/audit-and-governance.md.
+governance:
+  required: ${GOVERNANCE_REQUIRED:false}
+  stub-mode: ${GOVERNANCE_STUB_MODE:UNAVAILABLE}
