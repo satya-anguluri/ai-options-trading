@@ -150,10 +150,3 @@ variable "log_retention_days" {
   type        = number
   default     = 30
 }
-
-check "certificate_source" {
-  assert {
-    condition     = (var.certificate_arn == null) != (var.domain_name == null)
-    error_message = "Set exactly one of certificate_arn or domain_name."
-  }
-}

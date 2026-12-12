@@ -157,4 +157,12 @@ resource "aws_ecs_service" "app" {
   }
 
   depends_on = [aws_lb_listener.https]
+
+  lifecycle {
+    # A sign-in in progress lives in one task's memory, so its callback must reach that same task.
+    precondition {
+      condition     = !local.option_omega || var.desired_count == 1
+      error_message = "Option Omega's browser sign-in needs desired_count = 1."
+    }
+  }
 }

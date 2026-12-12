@@ -55,7 +55,9 @@ To ship a new version, push the image to the ECR repository (`ecr_repository_url
 With `domain_name` set, create a secret holding `{"token_key": "<openssl rand -base64 32>"}` and set
 `option_omega_secret_arn`. The task then starts with Option Omega on and its sign-in callback at
 `https://<domain_name>/api/v1/option-omega/callback`; an admin signs in as `docs/option-omega.md`
-describes. Keep the key: changing it means signing in again.
+describes. Keep the key: changing it means signing in again. A sign-in in progress is held in
+one task's memory, so Option Omega needs `desired_count = 1`, and signing in during a deployment
+(while two tasks run) may need a second try.
 
 ## Backups, restore and rollback
 

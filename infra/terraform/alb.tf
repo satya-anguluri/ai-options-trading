@@ -35,4 +35,11 @@ resource "aws_lb_listener" "https" {
     type             = "forward"
     target_group_arn = aws_lb_target_group.app.arn
   }
+
+  lifecycle {
+    precondition {
+      condition     = (var.certificate_arn == null) != (var.domain_name == null)
+      error_message = "Set exactly one of certificate_arn or domain_name."
+    }
+  }
 }
