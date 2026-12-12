@@ -16,4 +16,9 @@ public interface CashLedgerRepository extends JpaRepository<CashLedgerEntry, Lon
             + "where e.accountId = :accountId and e.currency = :currency and e.settlesOn <= :asOf")
     BigDecimal settledBalance(@Param("accountId") Long accountId, @Param("currency") String currency,
             @Param("asOf") LocalDate asOf);
+
+    @Query("select coalesce(sum(e.amount), 0) from CashLedgerEntry e "
+            + "where e.accountId = :accountId and e.currency = :currency and e.type = :type")
+    BigDecimal sumOfType(@Param("accountId") Long accountId, @Param("currency") String currency,
+            @Param("type") CashEntryType type);
 }
