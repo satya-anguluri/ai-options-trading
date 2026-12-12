@@ -17,6 +17,7 @@ internet ──443──> ALB (public subnets, allowed CIDRs only, TLS 1.2+/1.3)
 | `ecr.tf` | Immutable image tags, scan on push, keeps the last 30 images |
 | `ecs.tf` | Cluster with Container Insights, task definition (non-root, secrets injected from Secrets Manager), service with deployment circuit breaker and automatic rollback |
 | `alb.tf` | HTTPS-only listener, readiness health check on `/actuator/health/readiness` |
+| `dns.tf` | Optional: a DNS-validated ACM certificate for `domain_name` and an alias record to the load balancer |
 | `monitoring.tf` | SNS alarm topic and alarms for unhealthy targets, 5xx errors, app CPU, DB CPU and DB free storage |
 
 ## Deploy
@@ -25,6 +26,9 @@ internet ──443──> ALB (public subnets, allowed CIDRs only, TLS 1.2+/1.3)
    `environments/paper.backend.hcl.example` to `environments/paper.backend.hcl`.
 2. Copy `environments/paper.tfvars.example` to `environments/paper.tfvars` and fill it in.
    Both copies are git-ignored.
+   For HTTPS, either register a domain in Route 53 in this account and set `domain_name` (and
+   `hosted_zone_name` when it is a subdomain, such as `trade.example.com` in `example.com`), or set
+   `certificate_arn` to a certificate you already have. Exactly one of the two is accepted.
 3. Optionally create a Secrets Manager secret with paper brokerage keys
    (`{"key_id": "...", "secret": "..."}`) and set `paper_broker_secret_arn`. Credentials are
    never passed through Terraform, so they never enter state.
@@ -45,6 +49,15 @@ terraform apply -var-file=environments/paper.tfvars
 
 To ship a new version, push the image to the ECR repository (`ecr_repository_url` output), set
 `container_image` to the new digest and apply. Flyway migrates the database on startup.
+
+### Option Omega
+
+With `domain_name` set, create a secret holding `{"token_key": "<openssl rand -base64 32>"}` and set
+`option_omega_secret_arn`. The task then starts with Option Omega on and its sign-in callback at
+`https://<domain_name>/api/v1/option-omega/callback`; an admin signs in as `docs/option-omega.md`
+describes. Keep the key: changing it means signing in again. A sign-in in progress is held in
+one task's memory, so Option Omega needs `desired_count = 1`, and signing in during a deployment
+(while two tasks run) may need a second try.
 
 ## Backups, restore and rollback
 

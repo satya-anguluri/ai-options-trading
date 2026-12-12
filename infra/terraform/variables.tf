@@ -46,8 +46,21 @@ variable "allowed_ingress_cidrs" {
 }
 
 variable "certificate_arn" {
-  description = "ACM certificate ARN for the HTTPS listener."
+  description = "ACM certificate ARN for the HTTPS listener. Leave unset and set domain_name instead to have one issued."
   type        = string
+  default     = null
+}
+
+variable "domain_name" {
+  description = "Optional name the app is served at, such as app.example.com, inside a Route 53 hosted zone in this account. When set, a DNS-validated ACM certificate and an alias record to the load balancer are created."
+  type        = string
+  default     = null
+}
+
+variable "hosted_zone_name" {
+  description = "Route 53 hosted zone that holds domain_name. Defaults to domain_name itself, which suits serving the app at the bare domain."
+  type        = string
+  default     = null
 }
 
 variable "container_image" {
@@ -116,6 +129,12 @@ variable "paper_broker_secret_arn" {
 
 variable "api_bootstrap_secret_arn" {
   description = "Optional Secrets Manager ARN holding JSON {\"token_sha256\":...}: the SHA-256 of the first admin API token. Created outside Terraform; the token itself is never stored anywhere."
+  type        = string
+  default     = null
+}
+
+variable "option_omega_secret_arn" {
+  description = "Optional Secrets Manager ARN holding JSON {\"token_key\":...}: the base64 key that encrypts the stored Option Omega sign-in. Created outside Terraform. Setting it with domain_name turns Option Omega on with browser sign-in."
   type        = string
   default     = null
 }

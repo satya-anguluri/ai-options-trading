@@ -41,6 +41,7 @@ data "aws_iam_policy_document" "execution_secrets" {
       aws_db_instance.this.master_user_secret[0].secret_arn,
       var.paper_broker_secret_arn,
       var.api_bootstrap_secret_arn,
+      var.option_omega_secret_arn,
     ])
   }
 }
@@ -73,6 +74,15 @@ locals {
   api_secrets = local.inject_api ? [
     { name = "SECURITY_BOOTSTRAP_ADMIN_TOKEN_SHA256", valueFrom = "${var.api_bootstrap_secret_arn}:token_sha256::" },
   ] : []
+
+  option_omega_secrets = local.option_omega ? [
+    { name = "OPTION_OMEGA_TOKEN_KEY", valueFrom = "${var.option_omega_secret_arn}:token_key::" },
+  ] : []
+
+  option_omega_environment = local.option_omega ? [
+    { name = "OPTION_OMEGA_ENABLED", value = "true" },
+    { name = "OPTION_OMEGA_OAUTH_REDIRECT_URI", value = "https://${var.domain_name}/api/v1/option-omega/callback" },
+  ] : []
 }
 
 resource "aws_ecs_task_definition" "app" {
@@ -100,14 +110,14 @@ resource "aws_ecs_task_definition" "app" {
       protocol      = "tcp"
     }]
 
-    environment = [
+    environment = concat([
       { name = "SPRING_PROFILES_ACTIVE", value = "aws" },
       { name = "TRADING_MODE", value = var.trading_mode },
       { name = "TRADING_LIVE_ENABLED", value = "false" },
       { name = "DB_URL", value = "jdbc:mysql://${aws_db_instance.this.address}:${local.db_port}/${local.db_name}?sslMode=REQUIRED" },
-    ]
+    ], local.option_omega_environment)
 
-    secrets = concat(local.base_secrets, local.broker_secrets, local.api_secrets)
+    secrets = concat(local.base_secrets, local.broker_secrets, local.api_secrets, local.option_omega_secrets)
 
     logConfiguration = {
       logDriver = "awslogs"
@@ -147,4 +157,12 @@ resource "aws_ecs_service" "app" {
   }
 
   depends_on = [aws_lb_listener.https]
+
+  lifecycle {
+    # A sign-in in progress lives in one task's memory, so its callback must reach that same task.
+    precondition {
+      condition     = !local.option_omega || var.desired_count == 1
+      error_message = "Option Omega's browser sign-in needs desired_count = 1."
+    }
+  }
 }

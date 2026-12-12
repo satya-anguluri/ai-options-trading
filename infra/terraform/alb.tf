@@ -29,10 +29,17 @@ resource "aws_lb_listener" "https" {
   port              = 443
   protocol          = "HTTPS"
   ssl_policy        = "ELBSecurityPolicy-TLS13-1-2-2021-06"
-  certificate_arn   = var.certificate_arn
+  certificate_arn   = local.use_domain ? aws_acm_certificate_validation.app[0].certificate_arn : var.certificate_arn
 
   default_action {
     type             = "forward"
     target_group_arn = aws_lb_target_group.app.arn
+  }
+
+  lifecycle {
+    precondition {
+      condition     = (var.certificate_arn == null) != (var.domain_name == null)
+      error_message = "Set exactly one of certificate_arn or domain_name."
+    }
   }
 }

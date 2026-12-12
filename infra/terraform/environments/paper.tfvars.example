@@ -2,7 +2,11 @@
 environment           = "paper-dev"
 aws_region            = "us-east-1"
 allowed_ingress_cidrs = ["203.0.113.10/32"]
-certificate_arn       = "arn:aws:acm:us-east-1:123456789012:certificate/00000000-0000-0000-0000-000000000000"
+# Either a domain in a Route 53 hosted zone in this account (a certificate is issued for it)...
+domain_name = "app.example.com"
+# hosted_zone_name = "example.com"   # when domain_name is a subdomain
+# ...or a certificate you already have:
+# certificate_arn = "arn:aws:acm:us-east-1:123456789012:certificate/00000000-0000-0000-0000-000000000000"
 container_image       = "123456789012.dkr.ecr.us-east-1.amazonaws.com/ai-options-trading-paper-dev@sha256:<digest>"
 
 # Optional: a Secrets Manager secret you created yourself with paper brokerage keys.
@@ -10,6 +14,10 @@ container_image       = "123456789012.dkr.ecr.us-east-1.amazonaws.com/ai-options
 
 # Optional: a secret holding the SHA-256 of the first admin API token (see docs/security.md).
 # api_bootstrap_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:aot-paper-dev/api-bootstrap-AbCdEf"
+
+# Optional: turns on Option Omega with browser sign-in at https://<domain_name>/api/v1/option-omega/callback.
+# The secret holds {"token_key": "<openssl rand -base64 32>"}; see docs/option-omega.md.
+# option_omega_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:aot-paper-dev/option-omega-AbCdEf"
 
 # Optional: alarm notifications by email.
 # alarm_email = "you@example.com"
