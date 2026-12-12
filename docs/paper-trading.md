@@ -1,0 +1,101 @@
+# Autonomous paper trading (INT-012)
+
+Paper trading runs the whole lifecycle, from candidate to risk check, order, fill, management and
+performance record, without live credentials. Everything lives in `com.aioptionstrading.paper`.
+
+It never places a live order. The engine refuses any broker whose capabilities do not say `paper`,
+and the two brokers it is meant for are the in-process `SimulatedPaperBroker` and the Alpaca paper
+broker from INT-004, which only talks to Alpaca's paper host.
+
+## One tick
+
+`PaperTradingEngine.tick()` is one pass. `PaperTradingJob.runOnce()` runs every portfolio's tick,
+first asking a simulated venue to match resting orders.
+
+1. **Research** runs on every tick, in and out of the session (`CandidateSource.research`).
+2. **Read the broker** and collect new fills and expiration settlements into the ledger.
+3. **Charge operating costs** for each calendar day not yet charged, and record equity.
+4. **Reconcile.** Every position must match the ledger's quantity, and no order may have an unknown
+   outcome. A mismatch blocks new entries until it is explained; `adopt(symbol, by)` lets an operator
+   accept a position the engine did not open.
+5. **Outside the session** (weekends, holidays, before the open, after the close) the tick stops here.
+6. **Exits.** `RuleExitAdvisor` sells everything at a 50% loss, at two times the take-profit, or a day
+   before expiry, and sells half once at +50%. Each exit passes the risk gate as an EXIT or REDUCE.
+7. **Entries**, unless the kill switch is halted or reconciliation failed: size the position, check it
+   with the Capital Guardian, check `OrderEligibility`, then send it through `OrderSubmission`.
+
+Every order passes the risk gate and the eligibility check first. The engine is the only path from a
+candidate to the broker.
+
+## Idempotency and restarts
+
+Client order ids are derived from the portfolio, the candidate id and the stage, such as
+`pp-p5k-e-20261214-SPY-C600-2`. Before sending, `OrderSubmission` asks the broker for that id and does
+not send it again if the broker has it. A lost reply is looked up, not resent. Every order id is also
+written to the ledger before it is sent, so after a restart the new engine collects its fills and
+carries on. Running a tick twice, or the job twice, sends nothing twice.
+
+The ledger lives in `paper_ledger_entries` (migration `V10`) through `JpaLedgerStore`. Each
+`(portfolio, kind, ref)` is unique, so a fill, settlement or day's cost is recorded once.
+
+An order whose outcome is still unknown after the lookups blocks new entries until the broker shows
+it. If the broker never shows it, check by hand and restart the engine.
+
+## Portfolios
+
+`PaperPortfolioConfig.small()` and `large()` are the $5,000 and $15,000 portfolios. Each has its own
+paper account, ledger and engine, so they never share cash or positions.
+
+| Setting | Meaning |
+| --- | --- |
+| `reinvest` | `true` sizes on current equity; `false` sizes on the starting cash at most |
+| `riskPerPosition` | share of sizing capital one new position may cost (default 2%) |
+| `monthlyOperatingCost` | data, model and hosting costs, charged daily against results (default $125) |
+| `strategyVariant` | which strategy or Strategy Arena variant feeds the portfolio |
+
+Candidates can be entered in up to five stages. Each stage is its own order and its own risk check,
+and the next stage waits until the previous one is finished.
+
+## Fill assumptions
+
+`FillModel.disclosures()` lists them, and every promotion report repeats them:
+
+- buys fill at the ask and sells at the bid, never at the mid;
+- limit orders fill only when the quote reaches the limit, and only during the regular session;
+- no quote, no fill;
+- $0.65 commission per contract on every fill;
+- optional partial fills (`maxContractsPerMatch`) to model thin markets;
+- day orders expire at the close;
+- contracts settle at expiration for intrinsic value in cash; early assignment is not modelled;
+- single-leg long options only.
+
+The simulated calendar has weekday sessions from 9:30 a.m. to 4 p.m. New York time plus the holidays
+and early closes it is given. It has no built-in holiday list; the Alpaca paper broker reports the
+exchange calendar itself.
+
+## Performance record and promotion
+
+`PerformanceLedger` keeps every order, fill, commission, settlement, operating cost and equity reading
+with its time. `summary()` gives closed trades with their profit or loss (losses included), wins,
+losses, commissions, operating costs, the net result after costs and the largest drawdown.
+
+`PaperValidation.report(...)` judges the record against a `ValidationPolicy` (default
+`paper-validation-v1`: 40 trading days, 20 closed trades, at most a 20% drawdown, a profit after all
+costs). `readyForReview` only says the record meets the policy. Live trading needs its own, separate
+authorization (INT-013) and nothing here turns it on.
+
+## Scenarios
+
+`PaperTradingScenarioTest` runs each acceptance scenario end to end: no trade, a successful trade, a
+loss, a staged entry, a partial exit, a broker outage, a lost order reply, a risk rejection, partial
+fills, the kill switch (exits only) and recovery (half size), research outside the session, an
+unexplained position blocking entries, a restart, expiration, the two portfolios side by side,
+reinvestment, operating costs and the promotion report.
+
+## Not wired yet
+
+This branch is stacked on INT-004 (the broker API), which branched before the market intelligence
+(INT-005) and Strategy Arena (INT-007) work. Once those are merged, two small adapters remain: a
+`CandidateSource` over the intelligence report or an Arena variant, and a `QuoteSource` over Unusual
+Whales quotes. Until then the engine runs on `FixtureQuoteSource` and test candidates, and no
+scheduler starts it.
