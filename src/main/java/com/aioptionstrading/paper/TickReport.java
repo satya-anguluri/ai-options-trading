@@ -12,7 +12,7 @@ import java.util.List;
  * @param equity  the broker's equity at the tick, or null during an outage
  */
 public record TickReport(String portfolio, Instant at, Status status, List<String> actions, List<String> notes,
-        BigDecimal equity) {
+        BigDecimal equity, List<String> riskRejections) {
 
     public enum Status {
         /** Market closed: research ran, no orders. */
@@ -32,5 +32,12 @@ public record TickReport(String portfolio, Instant at, Status status, List<Strin
     public TickReport {
         actions = List.copyOf(actions);
         notes = List.copyOf(notes);
+        riskRejections = List.copyOf(riskRejections);
+    }
+
+    /** A tick in which the risk check rejected nothing. */
+    public TickReport(String portfolio, Instant at, Status status, List<String> actions, List<String> notes,
+            BigDecimal equity) {
+        this(portfolio, at, status, actions, notes, equity, List.of());
     }
 }
