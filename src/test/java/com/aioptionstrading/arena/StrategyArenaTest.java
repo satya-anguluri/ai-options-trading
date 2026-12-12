@@ -85,4 +85,26 @@ class StrategyArenaTest {
                 .flatMap(s -> s.outOfSampleTrades().stream()).filter(t -> t.instrumentKey().startsWith("GONE"))
                 .forEach(t -> assertThat(t.opened()).isBeforeOrEqualTo(lastListed.plusDays(3)));
     }
+
+    @Test
+    void outOfSampleScoringStopsAtTheLastTestWindowAndChargesOnlyItsCalendarDays() {
+        // 90 days with 40 training and 20 test days: test windows end at day 79, ten days before the data.
+        HistoricalDataset data = SyntheticDataset.generate(11, List.of("AAA", "BBB"), LocalDate.of(2025, 1, 6), 90, 0);
+        ArenaConfig config = new ArenaConfig(List.of(ArenaPortfolio.A_TECHNICAL),
+                List.of(new Simulator.Scenario(5_000, CapitalMode.FIXED)), Assumptions.defaults(), 40, 20, 1,
+                PromotionCriteria.defaults());
+        ArenaReport.ScenarioResult s = new StrategyArena().run(data, config, NOW).contestants().get(0).scenarios()
+                .get(0);
+
+        LocalDate firstTest = s.windows().get(0).testFrom();
+        LocalDate lastTest = s.windows().get(s.windows().size() - 1).testTo();
+        assertThat(lastTest).isBefore(data.days().get(data.days().size() - 1).date());
+        assertThat(s.outOfSampleTrades()).allSatisfy(t -> assertThat(t.closed()).isBeforeOrEqualTo(lastTest));
+
+        LocalDate beforeTest = data.days().get(data.days().indexOf(data.days().stream()
+                .filter(d -> d.date().equals(firstTest)).findFirst().orElseThrow()) - 1).date();
+        double expected = Assumptions.defaults().monthlyOperatingCost() * 12 / 365.0
+                * java.time.temporal.ChronoUnit.DAYS.between(beforeTest, lastTest);
+        assertThat(s.outOfSample().operatingCosts()).isCloseTo(expected, org.assertj.core.api.Assertions.within(0.01));
+    }
 }

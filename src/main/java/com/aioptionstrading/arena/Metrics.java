@@ -13,10 +13,18 @@ import java.util.List;
  * @param longestLosingStreak most losing trades in a row
  * @param turnover premium traded over average equity
  * @param smallSample true when there are fewer than 30 trades, too few to judge
+ * @param writtenOff positions that could not be sold at the end and were written off at zero
  */
 public record Metrics(int trades, double winRate, double netPnl, double expectancy, double expectancyAfterCosts,
         double maxDrawdown, double maxDrawdownDollars, double sharpe, double sortino, int longestLosingStreak,
-        double turnover, double fees, double operatingCosts, int unfilledOrders, boolean smallSample) {
+        double turnover, double fees, double operatingCosts, int unfilledOrders, boolean smallSample, int writtenOff) {
+
+    public Metrics(int trades, double winRate, double netPnl, double expectancy, double expectancyAfterCosts,
+            double maxDrawdown, double maxDrawdownDollars, double sharpe, double sortino, int longestLosingStreak,
+            double turnover, double fees, double operatingCosts, int unfilledOrders, boolean smallSample) {
+        this(trades, winRate, netPnl, expectancy, expectancyAfterCosts, maxDrawdown, maxDrawdownDollars, sharpe,
+                sortino, longestLosingStreak, turnover, fees, operatingCosts, unfilledOrders, smallSample, 0);
+    }
 
     public static Metrics of(Simulator.Result r, double startingCapital) {
         List<Trade> t = r.trades();
@@ -65,7 +73,7 @@ public record Metrics(int trades, double winRate, double netPnl, double expectan
                 n == 0 ? 0 : Simulator.round((sumPnl - r.operatingCosts()) / n), round4(ddPct), Simulator.round(ddUsd),
                 sd == 0 ? 0 : round4(mean / sd * Math.sqrt(252)), dd == 0 ? 0 : round4(mean / dd * Math.sqrt(252)),
                 longest, avgEq > 0 ? round4(r.tradedPremium() / avgEq) : 0, Simulator.round(r.fees()),
-                Simulator.round(r.operatingCosts()), r.unfilled(), n < 30);
+                Simulator.round(r.operatingCosts()), r.unfilled(), n < 30, r.writtenOff());
     }
 
     private static double round4(double v) {

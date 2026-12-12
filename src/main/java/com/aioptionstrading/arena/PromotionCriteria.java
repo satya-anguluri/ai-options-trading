@@ -41,6 +41,10 @@ public record PromotionCriteria(String version, int minTrades, double minExpecta
         if (outOfSample.maxDrawdown() > maxDrawdown) {
             fails.add("Drawdown " + outOfSample.maxDrawdown() + " is above " + maxDrawdown);
         }
+        if (outOfSample.writtenOff() > 0) {
+            fails.add(outOfSample.writtenOff() + " position(s) had no quote to sell into at the end and were "
+                    + "written off, so the result does not show they could have been closed");
+        }
         if (outOfSample.sharpe() < minSharpe) {
             fails.add("Sharpe " + outOfSample.sharpe() + " is below " + minSharpe);
         }

@@ -14,9 +14,11 @@ import java.util.function.Function;
  * Replays a strategy day by day. Decisions are made after a day's close from the point-in-time view
  * and filled at the next day's quotes: buys at the ask and sells at the bid, each worsened by the
  * slippage, plus fees. So no decision is ever filled at a price it already saw. An order with no
- * quote the next day is dropped and counted. Expired options settle at intrinsic value from the
- * underlying's close. Operating costs are charged every calendar day. Deterministic: the same
- * dataset, strategy and settings always give the same result.
+ * quote the next day is dropped and counted. Contracts still open on their expiry date settle at
+ * intrinsic value from the underlying's close on that date, after that day's fills, without fees. A
+ * position with no quote at the end of the data is written off at zero, never sold at a stale mark,
+ * and counted. Operating costs are charged every calendar day once the account is funded.
+ * Deterministic: the same dataset, strategy and settings always give the same result.
  */
 public final class Simulator {
 
@@ -35,13 +37,19 @@ public final class Simulator {
      * @param dates the day of each equity value
      * @param tradedPremium premium bought and sold, for turnover
      * @param unfilled orders dropped because the next day had no quote
+     * @param writtenOff positions with no quote at the end of the data, written off at zero
      */
     public record Result(List<Trade> trades, List<LocalDate> dates, List<Double> equity, double operatingCosts,
-            double fees, double tradedPremium, int unfilled) {
+            double fees, double tradedPremium, int unfilled, int writtenOff) {
         public Result {
             trades = List.copyOf(trades);
             dates = List.copyOf(dates);
             equity = List.copyOf(equity);
+        }
+
+        public Result(List<Trade> trades, List<LocalDate> dates, List<Double> equity, double operatingCosts,
+                double fees, double tradedPremium, int unfilled) {
+            this(trades, dates, equity, operatingCosts, fees, tradedPremium, unfilled, 0);
         }
     }
 
@@ -49,7 +57,8 @@ public final class Simulator {
         final Instrument instrument;
         int contracts;
         double averageCost;
-        final LocalDate opened;
+        /** The first fill's date; a staging plan registered before any fill takes it from that fill. */
+        LocalDate opened;
         final String entryReason;
         double peak;
         double lastMark;
@@ -69,6 +78,11 @@ public final class Simulator {
     private record Order(Instrument instrument, boolean buy, int contracts, String reason) {
     }
 
+    private static final String PARTIAL = "partial";
+    private static final String EXPIRY_EXIT = "expiry exit";
+    private static final String SETTLED = "expiry";
+    private static final String WRITTEN_OFF = "written off: no quote at end of data";
+
     private final Assumptions a;
 
     public Simulator(Assumptions assumptions) {
@@ -81,6 +95,16 @@ public final class Simulator {
      */
     public Result run(List<MarketDay> days, ArenaStrategy strategy, Scenario scenario,
             Function<LocalDate, Combo> comboFor) {
+        return run(days, strategy, scenario, comboFor, null);
+    }
+
+    /**
+     * @param fundedFrom the first day the account holds the scenario's capital and pays operating
+     *     costs, or {@code null} for the first day. Earlier days only warm up the strategy's view, so
+     *     a walk-forward test starts with the full capital however much training history precedes it.
+     */
+    public Result run(List<MarketDay> days, ArenaStrategy strategy, Scenario scenario,
+            Function<LocalDate, Combo> comboFor, LocalDate fundedFrom) {
         double cash = scenario.capital();
         Map<String, Position> open = new LinkedHashMap<>();
         Map<String, Instrument> known = new LinkedHashMap<>();
@@ -92,6 +116,7 @@ public final class Simulator {
         double fees = 0;
         double premium = 0;
         int unfilled = 0;
+        int writtenOff = 0;
         Map<String, Combo> comboOf = new LinkedHashMap<>();
 
         for (int d = 0; d < days.size(); d++) {
@@ -124,6 +149,9 @@ public final class Simulator {
                     premium += price * mult * n;
                     Position p = open.computeIfAbsent(o.instrument().key(),
                             k -> new Position(o.instrument(), day.date(), o.reason()));
+                    if (p.contracts == 0) {
+                        p.opened = day.date();
+                    }
                     double costPerShare = price + a.feePerContract() / mult;
                     p.averageCost = (p.averageCost * p.contracts + costPerShare * n) / (p.contracts + n);
                     p.contracts += n;
@@ -136,7 +164,10 @@ public final class Simulator {
                     }
                     double price = q.bid() * (1 - a.slippage());
                     int n = Math.min(o.contracts(), p.contracts);
-                    double[] r = close(p, n, price, day.date(), o.reason(), trades);
+                    if (o.reason().equals(PARTIAL)) {
+                        p.partialTaken = true;
+                    }
+                    double[] r = close(p, n, price, day.date(), o.reason(), false, trades);
                     cash += r[0];
                     fees += r[1];
                     premium += price * mult * n;
@@ -147,23 +178,27 @@ public final class Simulator {
             }
             pending.clear();
 
-            // 2. Settle expired options at intrinsic value.
+            // 2. Settle what is left of options on or past their expiry, after the day's fills, at
+            // intrinsic value from the underlying's close on the expiry date itself.
             for (Position p : List.copyOf(open.values())) {
-                boolean expired = !p.instrument.expiry().isAfter(day.date())
-                        && (p.instrument.expiry().isBefore(day.date()) || !day.quotes().containsKey(p.instrument.key()));
-                Bar bar = day.bars().get(p.instrument.underlying());
-                if (expired && bar != null && p.contracts > 0) {
+                if (p.contracts == 0 || p.instrument.expiry().isAfter(day.date())) {
+                    continue;
+                }
+                Bar bar = closeOnOrBefore(days, d, p.instrument.underlying(), p.instrument.expiry());
+                if (bar != null) {
                     double value = p.instrument.intrinsic(bar.close());
-                    cash += close(p, p.contracts, value, day.date(), "expiry", trades)[0];
+                    cash += close(p, p.contracts, value, day.date(), SETTLED, true, trades)[0];
                     open.remove(p.instrument.key());
                 }
             }
 
-            // 3. Operating costs for the calendar days since the last trading day.
-            long calendarDays = d == 0 ? 1 : ChronoUnit.DAYS.between(days.get(d - 1).date(), day.date());
-            double cost = a.monthlyOperatingCost() * 12 / 365.0 * calendarDays;
-            cash -= cost;
-            opCost += cost;
+            // 3. Operating costs for the calendar days since the last trading day, once funded.
+            if (fundedFrom == null || !day.date().isBefore(fundedFrom)) {
+                long calendarDays = d == 0 ? 1 : ChronoUnit.DAYS.between(days.get(d - 1).date(), day.date());
+                double cost = a.monthlyOperatingCost() * 12 / 365.0 * calendarDays;
+                cash -= cost;
+                opCost += cost;
+            }
 
             // 4. Mark to market.
             double marked = cash;
@@ -185,10 +220,19 @@ public final class Simulator {
                         continue;
                     }
                     Quote q = day.quotes().get(p.instrument.key());
-                    double price = q != null ? q.bid() * (1 - a.slippage()) : p.lastMark;
-                    double[] r = close(p, p.contracts, price, day.date(), "end of data", trades);
+                    if (q == null) {
+                        // Nothing to sell into: no proceeds are invented from a stale mark.
+                        close(p, p.contracts, 0, day.date(), WRITTEN_OFF, true, trades);
+                        writtenOff++;
+                        open.remove(p.instrument.key());
+                        continue;
+                    }
+                    double price = q.bid() * (1 - a.slippage());
+                    int n = p.contracts;
+                    double[] r = close(p, n, price, day.date(), "end of data", false, trades);
                     cash += r[0];
                     fees += r[1];
+                    premium += price * p.instrument.multiplier() * n;
                     open.remove(p.instrument.key());
                 }
                 equity.set(equity.size() - 1, cash);
@@ -200,10 +244,7 @@ public final class Simulator {
             for (Position p : open.values()) {
                 String reason = exitReason(p, comboOf.get(p.instrument.key()), strategy, view);
                 if (reason != null) {
-                    int n = reason.equals("partial") ? Math.max(1, p.contracts / 2) : p.contracts;
-                    if (reason.equals("partial")) {
-                        p.partialTaken = true;
-                    }
+                    int n = reason.equals(PARTIAL) ? Math.max(1, p.contracts / 2) : p.contracts;
                     pending.add(new Order(p.instrument, false, n, reason));
                     selling.add(p.instrument.key());
                 }
@@ -286,7 +327,22 @@ public final class Simulator {
             open.values().removeIf(p -> p.contracts == 0 && pending.stream()
                     .noneMatch(o -> o.buy() && o.instrument().key().equals(p.instrument.key())));
         }
-        return new Result(trades, dates, equity, opCost, fees, premium, unfilled);
+        return new Result(trades, dates, equity, opCost, fees, premium, unfilled, writtenOff);
+    }
+
+    /** The underlying's bar on the expiry date, or the last one before it when that day has none. */
+    private static Bar closeOnOrBefore(List<MarketDay> days, int today, String underlying, LocalDate expiry) {
+        for (int i = today; i >= 0; i--) {
+            MarketDay day = days.get(i);
+            if (day.date().isAfter(expiry)) {
+                continue;
+            }
+            Bar bar = day.bars().get(underlying);
+            if (bar != null) {
+                return bar;
+            }
+        }
+        return null;
     }
 
     private String exitReason(Position p, Combo combo, ArenaStrategy strategy, PointInTimeView view) {
@@ -295,7 +351,7 @@ public final class Simulator {
         }
         double ret = p.lastMark / p.averageCost - 1;
         if (ChronoUnit.DAYS.between(view.date(), p.instrument.expiry()) <= a.exitDaysBeforeExpiry()) {
-            return "expiry";
+            return EXPIRY_EXIT;
         }
         if (ret <= -a.stopLoss()) {
             return "stop";
@@ -309,15 +365,21 @@ public final class Simulator {
             case TRAILING -> p.peak / p.averageCost - 1 >= a.profitTarget() && p.lastMark <= p.peak * (1 - a.trail())
                     ? "trail" : null;
             case PARTIAL -> ret >= 2 * a.profitTarget() ? "target"
-                    : !p.partialTaken && ret >= a.profitTarget() && p.contracts > 1 ? "partial" : null;
+                    : !p.partialTaken && ret >= a.profitTarget() && p.contracts > 1 ? PARTIAL : null;
             case ADAPTIVE -> strategy.thesisInvalid(view, p.instrument.key()) ? "invalidated" : null;
         };
     }
 
-    /** Closes {@code n} contracts at {@code price} per share; returns cash received and fees paid. */
-    private double[] close(Position p, int n, double price, LocalDate date, String reason, List<Trade> trades) {
+    /**
+     * Closes {@code n} contracts at {@code price} per share; returns cash received and fees paid.
+     *
+     * @param noSale true for an expiry settlement or a write-off, which pay no commission; every sale
+     *     in the market pays it, including one placed early because expiry was near
+     */
+    private double[] close(Position p, int n, double price, LocalDate date, String reason, boolean noSale,
+            List<Trade> trades) {
         int mult = p.instrument.multiplier();
-        double fee = reason.equals("expiry") ? 0 : a.feePerContract() * n;
+        double fee = noSale ? 0 : a.feePerContract() * n;
         double cash = price * mult * n - fee;
         double pnl = cash - p.averageCost * mult * n;
         trades.add(new Trade(p.instrument.key(), p.opened, date, n, round(p.averageCost), round(price),

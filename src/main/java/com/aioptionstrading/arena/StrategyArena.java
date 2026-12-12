@@ -106,18 +106,27 @@ public final class StrategyArena {
                     new PromotionCriteria.Decision(config.promotion().version(), false,
                             List.of("Not enough history for one training and one test window")));
         }
-        Simulator.Result oos = sim.run(days, strategy.get(), s, date -> windows.stream()
-                .filter(w -> !date.isBefore(w.testFrom()) && !date.isAfter(w.testTo()))
-                .findFirst().map(ArenaReport.Window::chosen).orElse(null));
-        // Score only the test period: equity from the first test day on.
+        // Replay only through the last test window, so nothing after it (fills, closes, costs) is
+        // scored, and fund the account from the first test day, so training history only warms up
+        // indicators and the test starts with the scenario's full capital.
         LocalDate firstTest = windows.get(0).testFrom();
+        LocalDate lastTest = windows.get(windows.size() - 1).testTo();
+        List<MarketDay> replay = days.subList(0, days.indexOf(dayOn(days, lastTest)) + 1);
+        Simulator.Result oos = sim.run(replay, strategy.get(), s, date -> windows.stream()
+                .filter(w -> !date.isBefore(w.testFrom()) && !date.isAfter(w.testTo()))
+                .findFirst().map(ArenaReport.Window::chosen).orElse(null), firstTest);
+        // Score only the test period: equity from the first test day on. Every operating cost was
+        // charged in that period, by calendar day.
         int idx = oos.dates().indexOf(firstTest);
-        double startEquity = idx > 0 ? oos.equity().get(idx - 1) : s.capital();
         Simulator.Result testOnly = new Simulator.Result(oos.trades(), oos.dates().subList(idx, oos.dates().size()),
-                oos.equity().subList(idx, oos.equity().size()), oos.operatingCosts() * (oos.dates().size() - idx)
-                        / Math.max(1, oos.dates().size()), oos.fees(), oos.tradedPremium(), oos.unfilled());
-        Metrics m = Metrics.of(testOnly, startEquity);
+                oos.equity().subList(idx, oos.equity().size()), oos.operatingCosts(), oos.fees(), oos.tradedPremium(),
+                oos.unfilled(), oos.writtenOff());
+        Metrics m = Metrics.of(testOnly, s.capital());
         return new ArenaReport.ScenarioResult(s, whole, windows, m, oos.trades(), config.promotion().judge(m));
+    }
+
+    private static MarketDay dayOn(List<MarketDay> days, LocalDate date) {
+        return days.stream().filter(d -> d.date().equals(date)).findFirst().orElseThrow();
     }
 
     private static String unsupportedReason(ArenaPortfolio p, boolean hasWhales) {
