@@ -131,10 +131,13 @@ class OptionOmegaProviderTest {
         assertThat(o.requestReference()).isEqualTo("rr-9");
     }
 
+    static final String ALL_BUT_REFERENCE = "\"strategy\":{},\"startDate\":{},\"endDate\":{},\"parameters\":{},"
+            + "\"commissionPerContract\":{},\"slippagePerContract\":{},\"startingCapital\":{}";
+
     @Test
-    void sendsOnlyArgumentsTheToolDeclaresUnderTheirConfiguredNames() {
-        server.toolsJson = "[{\"name\":\"bt\",\"inputSchema\":{\"properties\":{\"ticker\":{},\"strategy\":{},"
-                + "\"startDate\":{},\"endDate\":{}},\"required\":[\"ticker\"]}}]";
+    void sendsArgumentsUnderTheirConfiguredNamesAndLeavesOutOnlyTheReference() {
+        server.toolsJson = "[{\"name\":\"bt\",\"inputSchema\":{\"properties\":{\"ticker\":{}," + ALL_BUT_REFERENCE
+                + "},\"required\":[\"ticker\"]}}]";
         OptionOmegaProvider p = provider(props("bt", Set.of(StrategyKind.IRON_CONDOR), null,
                 Map.of("underlying", "ticker")));
 
@@ -144,7 +147,55 @@ class OptionOmegaProviderTest {
         assertThat(args.path("ticker").asText()).isEqualTo("SPY");
         assertThat(args.path("strategy").asText()).isEqualTo("IRON_CONDOR");
         assertThat(args.has("underlying")).isFalse();
-        assertThat(args.has("startingCapital")).isFalse();
+        assertThat(args.has("requestReference")).isFalse();
+        assertThat(args.path("startingCapital").asText()).isEqualTo("100000");
+    }
+
+    @Test
+    void aToolWithNoPlaceForCostsOrCapitalIsNotUsed() {
+        server.toolsJson = "[{\"name\":\"bt\",\"inputSchema\":{\"properties\":{\"underlying\":{},\"strategy\":{},"
+                + "\"startDate\":{},\"endDate\":{},\"parameters\":{}}}}]";
+        OptionOmegaProvider p = provider(props("bt", Set.of(StrategyKind.IRON_CONDOR), null, null));
+
+        ResearchCapabilities caps = p.discover();
+        ResearchOutcome o = p.run(condor(), "rr");
+
+        assertThat(caps.usable()).isFalse();
+        assertThat(caps.problems()).singleElement().asString()
+                .contains("no argument for commissionPerContract, slippagePerContract, startingCapital");
+        assertThat(o.status()).isEqualTo(ResearchOutcome.Status.UNAVAILABLE);
+        assertThat(server.calls()).isEmpty();
+    }
+
+    @Test
+    void requiredArgumentsAreCheckedAgainstTheNamesActuallySent() {
+        server.toolsJson = "[{\"name\":\"bt\",\"inputSchema\":{\"properties\":{\"ticker\":{},\"underlying\":{},"
+                + ALL_BUT_REFERENCE + "},\"required\":[\"underlying\"]}}]";
+        ResearchCapabilities renamed = provider(props("bt", Set.of(StrategyKind.IRON_CONDOR), null,
+                Map.of("underlying", "ticker"))).discover();
+        ResearchCapabilities madeUp = provider(props("bt", Set.of(StrategyKind.IRON_CONDOR), null,
+                Map.of("underlying", "underlying", "accountId", "accountId"))).discover();
+
+        assertThat(renamed.problems()).singleElement().asString()
+                .contains("requires arguments this adapter does not send: underlying");
+        assertThat(madeUp.problems()).singleElement().asString().contains("does not send: accountId");
+    }
+
+    @Test
+    void amountsFollowTheTypesTheSchemaDeclares() {
+        server.toolsJson = "[{\"name\":\"bt\",\"inputSchema\":{\"properties\":{\"underlying\":{},\"strategy\":{},"
+                + "\"startDate\":{},\"endDate\":{},\"parameters\":{},\"commissionPerContract\":{\"type\":\"number\"},"
+                + "\"slippagePerContract\":{\"type\":\"string\"},\"startingCapital\":{\"type\":\"integer\"}}}}]";
+        OptionOmegaProvider p = provider(props("bt", Set.of(StrategyKind.IRON_CONDOR), null, null));
+
+        p.run(condor(), "rr");
+
+        var args = server.calls().get(0).path("params").path("arguments");
+        assertThat(args.path("commissionPerContract").isNumber()).isTrue();
+        assertThat(args.path("commissionPerContract").decimalValue()).isEqualByComparingTo("1.00");
+        assertThat(args.path("slippagePerContract").isTextual()).isTrue();
+        assertThat(args.path("startingCapital").isIntegralNumber()).isTrue();
+        assertThat(args.path("startingCapital").asLong()).isEqualTo(100000L);
     }
 
     @Test
@@ -156,13 +207,52 @@ class OptionOmegaProviderTest {
     }
 
     @Test
-    void keepsTheRawResultButInventsNoFiguresItCannotRead() {
+    void aRunThatIsNotReportedFinishedIsPendingWithNoFigures() {
         server.onCall = p -> "{\"content\":[{\"type\":\"text\",\"text\":\"Backtest queued; see the dashboard\"}]}";
         ResearchOutcome o = standard().run(condor(), "rr");
-        assertThat(o.status()).isEqualTo(ResearchOutcome.Status.COMPLETED);
+        assertThat(o.status()).isEqualTo(ResearchOutcome.Status.PENDING);
         assertThat(o.metrics().empty()).isTrue();
         assertThat(o.raw()).isEqualTo("Backtest queued; see the dashboard");
-        assertThat(o.reasons().get(0)).contains("no recognized figures");
+        assertThat(o.reasons().get(0)).contains("neither reported the backtest finished");
+
+        server.onCall = p -> "{\"content\":[],\"structuredContent\":{\"status\":\"queued\",\"trades\":0}}";
+        ResearchOutcome queued = standard().run(condor(), "rr-2");
+        assertThat(queued.status()).isEqualTo(ResearchOutcome.Status.PENDING);
+        assertThat(queued.metrics().empty()).isTrue();
+        assertThat(queued.reasons().get(0)).contains("status queued");
+    }
+
+    @Test
+    void aReportedStatusDecidesBetweenCompletedAndFailed() {
+        server.onCall = p -> "{\"content\":[],\"structuredContent\":{\"status\":\"Completed\"}}";
+        ResearchOutcome done = standard().run(condor(), "rr-1");
+        server.onCall = p -> "{\"content\":[],\"structuredContent\":{\"state\":\"failed\",\"trades\":4}}";
+        ResearchOutcome failed = standard().run(condor(), "rr-2");
+
+        assertThat(done.status()).isEqualTo(ResearchOutcome.Status.COMPLETED);
+        assertThat(done.reasons().get(0)).contains("no recognized figures");
+        assertThat(failed.status()).isEqualTo(ResearchOutcome.Status.FAILED);
+        assertThat(failed.metrics().empty()).isTrue();
+    }
+
+    @Test
+    void keepsTheTextBesideStructuredOutput() {
+        server.onCall = p -> "{\"content\":[{\"type\":\"text\",\"text\":\"Fills assumed at mid\"}],"
+                + "\"structuredContent\":{\"trades\":7}}";
+        ResearchOutcome o = standard().run(condor(), "rr");
+        assertThat(o.raw()).contains("Fills assumed at mid").contains("\"trades\":7");
+    }
+
+    @Test
+    void anUnreadableTradeCountIsAFailureThatKeepsTheRawResult() {
+        server.onCall = p -> "{\"content\":[],\"structuredContent\":{\"trades\":3.5,\"pnl\":10}}";
+        ResearchOutcome fraction = standard().run(condor(), "rr-1");
+        server.onCall = p -> "{\"content\":[],\"structuredContent\":{\"trades\":2147483648}}";
+        ResearchOutcome huge = standard().run(condor(), "rr-2");
+
+        assertThat(fraction.status()).isEqualTo(ResearchOutcome.Status.FAILED);
+        assertThat(fraction.raw()).contains("3.5");
+        assertThat(huge.status()).isEqualTo(ResearchOutcome.Status.FAILED);
     }
 
     @Test
@@ -184,6 +274,7 @@ class OptionOmegaProviderTest {
     @Test
     void stopsWhenTheMonthlyBudgetIsUsedUp() {
         server.toolsJson = "[" + FakeMcpServer.backtestTool("[]") + "]";
+        server.onCall = p2 -> "{\"content\":[],\"structuredContent\":{\"trades\":1}}";
         OptionOmegaProvider p = provider(props("run_backtest", Set.of(StrategyKind.IRON_CONDOR), 1, null));
 
         assertThat(p.run(condor(), "a").status()).isEqualTo(ResearchOutcome.Status.COMPLETED);

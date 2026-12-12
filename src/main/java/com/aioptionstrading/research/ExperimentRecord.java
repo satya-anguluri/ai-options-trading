@@ -20,7 +20,7 @@ import java.time.LocalDate;
 @Table(name = "research_experiments")
 public class ExperimentRecord {
 
-    /** Longest provider result kept; anything longer is cut and marked. */
+    /** Longest provider result kept, in UTF-8 bytes; anything longer is cut at a character and marked. */
     public static final int MAX_RAW = 60_000;
 
     @Id
@@ -112,10 +112,32 @@ public class ExperimentRecord {
         this.cagr = m.cagr();
         this.sharpe = m.sharpe();
         String raw = outcome.raw();
-        this.rawTruncated = raw != null && raw.length() > MAX_RAW;
-        this.rawResult = rawTruncated ? raw.substring(0, MAX_RAW) : raw;
+        this.rawResult = truncateUtf8(raw, MAX_RAW);
+        this.rawTruncated = raw != null && rawResult.length() < raw.length();
         this.reasons = String.join("\n", outcome.reasons());
         this.createdAt = now;
+    }
+
+    /**
+     * At most {@code maxBytes} of UTF-8, cut at a character boundary: MySQL's TEXT holds 65,535
+     * bytes, not characters, and multibyte text reaches that long before 60,000 characters.
+     */
+    static String truncateUtf8(String text, int maxBytes) {
+        if (text == null) {
+            return null;
+        }
+        int bytes = 0;
+        int i = 0;
+        while (i < text.length()) {
+            int cp = text.codePointAt(i);
+            int size = cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+            if (bytes + size > maxBytes) {
+                return text.substring(0, i);
+            }
+            bytes += size;
+            i += Character.charCount(cp);
+        }
+        return text;
     }
 
     public Long getId() {

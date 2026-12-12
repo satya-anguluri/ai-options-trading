@@ -74,6 +74,80 @@ class McpClientTest {
     }
 
     @Test
+    void anotherProtocolVersionIsRefused() {
+        server.protocolVersion = "2024-11-05";
+
+        assertThatThrownBy(client::listTools).isInstanceOfSatisfying(McpException.class,
+                e -> assertThat(e.getMessage()).contains("2024-11-05").contains("only 2025-06-18"));
+        assertThat(server.received).extracting(m -> m.path("method").asText()).containsExactly("initialize");
+    }
+
+    @Test
+    void aFailedHandshakeIsRetriedFromTheStart() {
+        server.refuseNotifications = 1;
+
+        assertThatThrownBy(client::listTools).isInstanceOf(McpException.class);
+        client.listTools();
+
+        assertThat(server.received).extracting(m -> m.path("method").asText()).containsExactly("initialize",
+                "notifications/initialized", "initialize", "notifications/initialized", "tools/list");
+    }
+
+    @Test
+    void aCatalogThatNeverEndsIsRefused() {
+        server.onList = p -> "{\"tools\":[],\"nextCursor\":\"same\"}";
+        assertThatThrownBy(client::listTools).hasMessageContaining("repeated a page cursor");
+
+        java.util.concurrent.atomic.AtomicInteger page = new java.util.concurrent.atomic.AtomicInteger();
+        server.onList = p -> "{\"tools\":[],\"nextCursor\":\"c" + page.incrementAndGet() + "\"}";
+        assertThatThrownBy(client::listTools).hasMessageContaining("past 50 pages");
+        assertThat(page.get()).isEqualTo(50);
+    }
+
+    @Test
+    void aServerErrorThatEchoesTheTokenIsRedacted() {
+        server.onCall = p -> null;
+        server.errorMessage = "bad Authorization header: Bearer " + FakeMcpServer.TOKEN;
+
+        assertThatThrownBy(() -> client.callTool("x", Map.of(), "rr-3")).isInstanceOfSatisfying(McpException.class,
+                e -> assertThat(e.getMessage()).doesNotContain(FakeMcpServer.TOKEN).contains("[redacted]"));
+    }
+
+    @Test
+    void anEventStreamIsReadOnlyUpToItsReply() throws IOException {
+        byte[] events = ("event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n\n"
+                + "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":{}}\n\n")
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        // A stream the server keeps open: reading past the reply would fail the test instead of waiting.
+        java.io.InputStream open = new java.io.InputStream() {
+            int at;
+
+            @Override
+            public int read() {
+                if (at >= events.length) {
+                    throw new AssertionError("read past the reply");
+                }
+                return events[at++];
+            }
+
+            @Override
+            public int read(byte[] b, int off, int len) {
+                if (at >= events.length) {
+                    throw new AssertionError("read past the reply");
+                }
+                int n = Math.min(len, events.length - at);
+                System.arraycopy(events, at, b, off, n);
+                at += n;
+                return n;
+            }
+        };
+
+        String read = McpTransport.untilReply(open, new ObjectMapper());
+
+        assertThat(read).contains("\"result\":{}");
+    }
+
+    @Test
     void aProtocolErrorIsAFailureNotAnOutage() {
         server.onCall = p -> null;
 

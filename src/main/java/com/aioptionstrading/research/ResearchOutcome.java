@@ -21,7 +21,12 @@ public record ResearchOutcome(Status status, String provider, String requestRefe
         /** No provider could run it now: disabled, out of quota or unreachable. */
         UNAVAILABLE,
         /** The provider tried and reported an error, or returned something unreadable. */
-        FAILED
+        FAILED,
+        /**
+         * The provider accepted the run but has not reported it finished, for example a queued
+         * backtest. It carries no figures; the raw reply is kept.
+         */
+        PENDING
     }
 
     public ResearchOutcome {

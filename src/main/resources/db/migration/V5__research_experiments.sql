@@ -24,6 +24,6 @@ CREATE TABLE research_experiments (
     created_at        DATETIME(6)   NOT NULL,
     PRIMARY KEY (id),
     CONSTRAINT uq_research_experiments_reference UNIQUE (request_reference),
-    CONSTRAINT ck_research_experiments_status CHECK (status IN ('COMPLETED', 'UNSUPPORTED', 'UNAVAILABLE', 'FAILED'))
+    CONSTRAINT ck_research_experiments_status CHECK (status IN ('COMPLETED', 'UNSUPPORTED', 'UNAVAILABLE', 'FAILED', 'PENDING'))
 );
 CREATE INDEX ix_research_experiments_key ON research_experiments (experiment_key, id);

@@ -23,12 +23,20 @@ public class FakeMcpServer implements McpTransport {
     public Function<JsonNode, String> onCall = params -> "{\"content\":[],\"isError\":false}";
     public boolean sse;
     public int failStatus;
+    public String protocolVersion = "2025-06-18";
+    /** When set, answers tools/list from the request's params instead of {@link #toolsJson}. */
+    public Function<JsonNode, String> onList;
+    /** How many initialized notifications to refuse with HTTP 500 before accepting. */
+    public int refuseNotifications;
+    /** The message of the error returned when a method has no result. */
+    public String errorMessage = "Method not found";
     public IOException failWith;
 
     public static String backtestTool(String requiredJson) {
         return "{\"name\":\"run_backtest\",\"description\":\"Runs a backtest\",\"inputSchema\":{\"type\":\"object\","
                 + "\"properties\":{\"strategy\":{},\"underlying\":{},\"startDate\":{},\"endDate\":{},"
-                + "\"parameters\":{},\"startingCapital\":{},\"requestReference\":{}},"
+                + "\"parameters\":{},\"commissionPerContract\":{},\"slippagePerContract\":{},\"startingCapital\":{},"
+                + "\"requestReference\":{}},"
                 + "\"required\":" + requiredJson + "}}";
     }
 
@@ -45,12 +53,16 @@ public class FakeMcpServer implements McpTransport {
         }
         String method = message.path("method").asText();
         if (!message.has("id")) {
+            if (refuseNotifications > 0) {
+                refuseNotifications--;
+                return new Response(500, Map.of(), "");
+            }
             return new Response(202, Map.of(), "");
         }
         String result = switch (method) {
-            case "initialize" -> "{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"tools\":{}},"
+            case "initialize" -> "{\"protocolVersion\":\"" + protocolVersion + "\",\"capabilities\":{\"tools\":{}},"
                     + "\"serverInfo\":{\"name\":\"fake\"}}";
-            case "tools/list" -> "{\"tools\":" + toolsJson + "}";
+            case "tools/list" -> onList != null ? onList.apply(message.get("params")) : "{\"tools\":" + toolsJson + "}";
             case "tools/call" -> onCall.apply(message.get("params"));
             default -> null;
         };
@@ -58,7 +70,7 @@ public class FakeMcpServer implements McpTransport {
         reply.put("jsonrpc", "2.0");
         reply.set("id", message.get("id"));
         if (result == null) {
-            reply.putObject("error").put("code", -32601).put("message", "Method not found");
+            reply.putObject("error").put("code", -32601).put("message", errorMessage);
         } else {
             reply.set("result", json.readTree(result));
         }

@@ -16,12 +16,20 @@ Packages `com.aioptionstrading.research` (provider neutral) and `research.option
   and date range, otherwise to the fallback. The default fallback (`UnavailableFallback`) produces no
   result and says so. Plug in a quantitative engine by defining a `ResearchProvider` bean named
   `researchFallback`. No path makes up a number: a figure the provider did not return stays empty.
-- Outcomes are `COMPLETED`, `UNSUPPORTED`, `UNAVAILABLE` or `FAILED`.
+- Outcomes are `COMPLETED`, `UNSUPPORTED`, `UNAVAILABLE`, `FAILED` or `PENDING`. A run is
+  `COMPLETED` only when the reply reports it finished (a `status` or `state` such as `completed`) or
+  returns recognized figures; a queued or running backtest, or a reply that shows neither, is
+  `PENDING` with no figures, and its raw reply is kept.
 
 ## Talking to Option Omega
 
 `McpClient` speaks MCP over streamable HTTP: `initialize`, `tools/list` and `tools/call`, with JSON
-or event-stream replies and the server's session id. Each call carries a reference (`rr-<uuid>`) as
+or event-stream replies and the server's session id. It speaks protocol version 2025-06-18 and
+refuses a server that negotiates another. The handshake counts as done only once the initialized
+notification is accepted, so a failure there is retried from the start. An event stream is read
+only up to the event carrying the reply, within the request timeout, so a server that keeps the
+stream open cannot hold a run. The tool listing is refused, not read in part, if it repeats a
+cursor or runs past 50 pages. Error text from the server is passed on with the token removed. Each call carries a reference (`rr-<uuid>`) as
 its JSON-RPC id and in `_meta.requestReference`, and the same reference is stored on the experiment,
 so a run can be matched to the provider's logs.
 
@@ -29,14 +37,21 @@ Nothing about the server's tools is assumed. `OptionOmegaProvider.discover()` li
 checks that:
 
 1. a backtest tool is configured and the server lists it, and
-2. every argument that tool requires is one this adapter fills (after renaming).
+2. every argument that tool requires is one this adapter actually sends (after renaming), every
+   rename names a field this adapter sends, and
+3. the tool's schema has a place for every input that changes the result: the dates, strategy,
+   underlying, parameters, commission, slippage and starting capital. A tool that would drop one
+   is not used, so the request goes to the fallback instead of being recorded against assumptions
+   the run ignored.
 
 Only then does it offer the strategy families the operator has marked as verified. The listing is
 cached for an hour.
 
 The adapter fills `strategy`, `underlying`, `startDate`, `endDate`, `parameters`,
 `commissionPerContract`, `slippagePerContract`, `startingCapital` and `requestReference`, renamed by
-`argument-names` and cut down to the properties the tool's schema declares. Figures are read from the
+`argument-names`. Only `requestReference` is left out when the schema does not declare it. Amounts
+are sent as JSON numbers when the schema types them as `number` or `integer`, and as plain strings
+otherwise. Figures are read from the
 tool's structured output, or from its text when that is JSON, under common names (`trades`,
 `winRate`, `netProfit`/`pnl`, `maxDrawdown`, `cagr`, `sharpe`).
 
