@@ -25,6 +25,7 @@ import com.aioptionstrading.paper.SimulatedPaperBroker;
 import com.aioptionstrading.risk.KillSwitchService;
 import com.aioptionstrading.risk.RiskCheckService;
 import com.aioptionstrading.strategy.evaluation.StrategyRegistry;
+import java.math.BigDecimal;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Duration;
@@ -33,6 +34,9 @@ import java.util.ArrayList;
 import java.util.Currency;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -81,11 +85,12 @@ public class PaperTradingConfiguration {
         FillModel fills = FillModel.defaults();
         UnusualWhalesQuoteSource quotes = new UnusualWhalesQuoteSource(data, properties.chainTtl(),
                 Duration.ofMinutes(15), calendar, clock);
+        Map<String, SimulatedPaperBroker> brokers = new ConcurrentHashMap<>();
         StrategyCandidateSource ideas = new StrategyCandidateSource(executableTickers(reports, clock), strategyInputs,
                 StrategyRegistry.defaults(), new StrategyCandidateSource.Settings(properties.maxTickers(),
                         properties.ideaRefresh(), 2, Duration.ofHours(24), properties.minAbsDelta(),
                         fills.commissionPerContract()),
-                clock);
+                id -> equityOf(brokers.get(id)), clock);
 
         List<PaperTradingJob.Runner> runners = new ArrayList<>();
         List<PaperTradingService.Portfolio> portfolios = new ArrayList<>();
@@ -99,6 +104,7 @@ public class PaperTradingConfiguration {
             SimulatedPaperBroker broker = new SimulatedPaperBroker("paper-sim-" + portfolio.id(),
                     portfolio.startingCash(), quotes, calendar, fills, clock);
             broker.restore(ledger);
+            brokers.put(portfolio.id(), broker);
             PaperTradingEngine engine = new PaperTradingEngine(portfolio, broker, quotes, ideas,
                     RuleExitAdvisor.defaults(), new RecordedRiskGate(riskChecks, accountId),
                     () -> killSwitch.current(accountId),
@@ -111,6 +117,14 @@ public class PaperTradingConfiguration {
         }
         return new PaperTradingService(new PaperTradingJob(runners), portfolios, ideas, killSwitch,
                 day -> calendar.tradingDay(day).isPresent());
+    }
+
+    private static Optional<BigDecimal> equityOf(SimulatedPaperBroker broker) {
+        try {
+            return broker == null ? Optional.empty() : Optional.of(broker.account().equity());
+        } catch (RuntimeException e) {
+            return Optional.empty();
+        }
     }
 
     /** Today's executable tickers: the latest intraday report, else the pre-market plan; none without either. */

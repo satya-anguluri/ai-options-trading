@@ -36,6 +36,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -94,11 +95,22 @@ public class StrategyCandidateSource implements CandidateSource {
     private final StrategyRegistry registry;
     private final Settings settings;
     private final Clock clock;
+    private final Function<String, Optional<BigDecimal>> equity;
     private final Map<String, Loaded> loaded = new HashMap<>();
     private final Map<String, Look> looks = new java.util.LinkedHashMap<>();
 
     public StrategyCandidateSource(Supplier<List<String>> tickers, UnusualWhalesStrategyInputs inputs,
             StrategyRegistry registry, Settings settings, Clock clock) {
+        this(tickers, inputs, registry, settings, id -> Optional.empty(), clock);
+    }
+
+    /**
+     * @param equity a portfolio's current equity by its id, so a contract is picked against the same
+     *               budget the engine sizes the order with; empty means its starting cash
+     */
+    public StrategyCandidateSource(Supplier<List<String>> tickers, UnusualWhalesStrategyInputs inputs,
+            StrategyRegistry registry, Settings settings, Function<String, Optional<BigDecimal>> equity, Clock clock) {
+        this.equity = Objects.requireNonNull(equity, "equity");
         this.tickers = Objects.requireNonNull(tickers, "tickers");
         this.inputs = Objects.requireNonNull(inputs, "inputs");
         this.registry = Objects.requireNonNull(registry, "registry");
@@ -108,7 +120,7 @@ public class StrategyCandidateSource implements CandidateSource {
 
     @Override
     public List<Candidate> candidates(PaperPortfolioConfig portfolio, Instant now) {
-        BigDecimal budget = portfolio.startingCash().multiply(portfolio.riskPerPosition());
+        BigDecimal budget = sizingCapital(portfolio).multiply(portfolio.riskPerPosition());
         List<Candidate> out = new ArrayList<>();
         for (String ticker : tickers.get().stream().limit(settings.maxTickers()).toList()) {
             try {
@@ -119,6 +131,12 @@ public class StrategyCandidateSource implements CandidateSource {
             }
         }
         return out;
+    }
+
+    /** What the engine sizes a position against: current equity, capped at starting cash unless reinvesting. */
+    BigDecimal sizingCapital(PaperPortfolioConfig portfolio) {
+        BigDecimal now = equity.apply(portfolio.id()).orElse(portfolio.startingCash());
+        return portfolio.reinvest() ? now : now.min(portfolio.startingCash());
     }
 
     /** The latest look at each ticker, newest last. */
@@ -173,8 +191,12 @@ public class StrategyCandidateSource implements CandidateSource {
         String why = label(wanted) + " on a " + regime.direction().name().toLowerCase() + " Whales read, "
                 + chain.daysToExpiry(chosen.expiration()) + " days" + (chosen == ranked ? "" : ", cheaper strike to fit");
         look(ticker, now, "idea: buy " + chosen.symbol().compact() + " (" + why + ")");
+        // A Greek the provider left out comes from the evaluation's model, per share, rather than
+        // reading as zero exposure to the risk checks.
+        BigDecimal delta = chosen.delta() != null ? chosen.delta() : perShare(evaluation.greeks().delta());
+        BigDecimal vega = chosen.vega() != null ? chosen.vega() : perShare(evaluation.greeks().vega());
         return Optional.of(new Candidate(chosen.symbol().compact(), ticker, null, ticker, chosen.symbol(), 1,
-                chosen.delta(), chosen.vega(), evaluation.liquidity().status() == LiquidityAssessment.Status.PASS,
+                delta, vega, evaluation.liquidity().status() == LiquidityAssessment.Status.PASS,
                 why));
     }
 
@@ -190,6 +212,10 @@ public class StrategyCandidateSource implements CandidateSource {
                 .filter(q -> q.delta().abs().compareTo(ranked.delta() == null ? BigDecimal.ONE : ranked.delta().abs()) <= 0)
                 .filter(q -> cost(q).compareTo(budget) <= 0)
                 .max(Comparator.comparing((OptionQuote q) -> q.delta().abs()));
+    }
+
+    private static BigDecimal perShare(BigDecimal perContract) {
+        return perContract == null ? null : perContract.divide(MULTIPLIER, 6, java.math.RoundingMode.HALF_EVEN);
     }
 
     private BigDecimal cost(OptionQuote q) {

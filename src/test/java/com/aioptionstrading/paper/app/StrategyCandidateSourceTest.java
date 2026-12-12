@@ -26,6 +26,9 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
+import com.aioptionstrading.strategy.evaluation.ChainSnapshot;
+import com.aioptionstrading.strategy.evaluation.OptionQuote;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
 class StrategyCandidateSourceTest {
@@ -43,9 +46,13 @@ class StrategyCandidateSourceTest {
     }
 
     private void read(MarketRegime.Direction direction, boolean fresh) {
+        read(direction, fresh, TestChains.standard());
+    }
+
+    private void read(MarketRegime.Direction direction, boolean fresh, ChainSnapshot chain) {
         DataProvenance price = new DataProvenance("unusual-whales", "test", NOW, NOW);
         UnusualWhalesStrategyInputs.Inputs in = new UnusualWhalesStrategyInputs.Inputs(
-                new UnusualWhalesChainMapper.Mapped(TestChains.standard(), true, 0, 0, 0, true),
+                new UnusualWhalesChainMapper.Mapped(chain, true, 0, 0, 0, true),
                 new WhalesSignals(new MarketRegime(direction, MarketRegime.Volatility.NORMAL),
                         new Outlook(0.0, 0.25, "test"), List.of("test")),
                 price, fresh, price, 3, NOW, fresh ? List.of() : List.of("The price is 40 minutes old"));
@@ -123,5 +130,32 @@ class StrategyCandidateSourceTest {
         s.candidates(portfolio("0.20"), NOW);
         s.candidates(portfolio("0.20"), NOW.plus(Duration.ofMinutes(16)));
         verify(inputs, times(2)).load(eq("XYZ"), anyInt(), any());
+    }
+
+    @Test
+    void theBudgetFollowsCurrentEquityTheWayTheEngineSizesOrders() {
+        read(MarketRegime.Direction.BULLISH, true);
+        PaperPortfolioConfig reinvesting = portfolio("0.001").withReinvest(true);
+        StrategyCandidateSource grown = new StrategyCandidateSource(() -> List.of("XYZ"), inputs,
+                StrategyRegistry.defaults(), new StrategyCandidateSource.Settings(5, Duration.ofMinutes(30), 2,
+                        Duration.ofHours(24), new BigDecimal("0.20"), new BigDecimal("0.65")),
+                id -> Optional.of(new BigDecimal("1000000")), clock);
+
+        assertThat(source(List.of("XYZ")).candidates(reinvesting, NOW)).isEmpty();
+        assertThat(grown.candidates(reinvesting, NOW)).hasSize(1);
+        assertThat(grown.sizingCapital(reinvesting.withReinvest(false))).isEqualByComparingTo("5000");
+    }
+
+    @Test
+    void aGreekTheProviderLeftOutComesFromTheModelNotZero() {
+        ChainSnapshot standard = TestChains.standard();
+        ChainSnapshot noVega = new ChainSnapshot(standard.underlying(), standard.underlyingPrice(), standard.asOf(),
+                standard.tradeDate(), standard.options().stream().map(q -> new OptionQuote(q.symbol(), q.bid(), q.ask(),
+                        q.impliedVolatility(), q.delta(), q.gamma(), q.theta(), null, q.volume(), q.openInterest(),
+                        q.multiplier())).toList());
+        read(MarketRegime.Direction.BULLISH, true, noVega);
+
+        assertThat(source(List.of("XYZ")).candidates(portfolio("0.20"), NOW)).singleElement()
+                .satisfies(c -> assertThat(c.vegaPerShare()).isPositive());
     }
 }
