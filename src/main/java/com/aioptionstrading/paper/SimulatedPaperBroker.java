@@ -43,6 +43,10 @@ import java.util.Optional;
  *
  * <p>Resting orders are matched when {@link #match()} runs; the paper job calls it before each engine
  * tick. Tests can also simulate an outage and a lost order reply.
+ *
+ * <p>Its state lives in memory. After a restart, {@link #restore} rebuilds cash, positions and id
+ * counters from the portfolio's {@link PerformanceLedger}, so the account agrees with the durable
+ * record; orders that were working when the process stopped come back as cancelled.
  */
 public class SimulatedPaperBroker implements Broker, PaperVenue {
 
@@ -89,6 +93,88 @@ public class SimulatedPaperBroker implements Broker, PaperVenue {
         this.loseNextSubmitReply = true;
     }
 
+    /**
+     * Rebuilds the account from the portfolio's ledger after a restart, before anything else is done
+     * with this broker: cash is the starting cash plus every fill, commission and settlement recorded;
+     * positions are the contracts bought and not yet sold or settled; id counters continue after the
+     * highest id recorded, so a new fill never reuses an old one's id. Each order the ledger recorded
+     * comes back as cancelled, since its session ended with the process. This assumes the ledger's
+     * commission per contract is this broker's. A fill that happened after the engine's last collection
+     * is not in the ledger, so it is not restored either.
+     */
+    public synchronized void restore(PerformanceLedger ledger) {
+        if (!orders.isEmpty() || !holdings.isEmpty() || sequence != 0) {
+            throw new IllegalStateException("Restore a simulated paper broker before it is used");
+        }
+        BigDecimal restored = ledger.startingCash();
+        long highest = 0;
+        Map<String, Integer> orderQuantities = new LinkedHashMap<>();
+        Instant last = null;
+        for (LedgerEntry e : ledger.chronological()) {
+            highest = Math.max(highest, idNumber(e.ref()));
+            last = e.at();
+            switch (e.kind()) {
+                case BUY -> {
+                    restored = restored.add(e.amount());
+                    OccSymbol contract = OccSymbol.parse(e.contract());
+                    Holding h = holdings.computeIfAbsent(e.contract(), k -> new Holding(contract, 0, BigDecimal.ZERO));
+                    h.quantity += e.quantity();
+                    h.costBasis = h.costBasis.add(e.amount().negate());
+                }
+                case SELL -> {
+                    restored = restored.add(e.amount());
+                    Holding h = holdings.get(e.contract());
+                    if (h != null && h.quantity > 0) {
+                        long sold = Math.min(e.quantity(), h.quantity);
+                        BigDecimal released = h.costBasis.multiply(BigDecimal.valueOf(sold))
+                                .divide(BigDecimal.valueOf(h.quantity), 4, RoundingMode.HALF_EVEN);
+                        h.quantity -= sold;
+                        h.costBasis = h.quantity == 0 ? BigDecimal.ZERO : h.costBasis.subtract(released);
+                    }
+                }
+                case COMMISSION -> restored = restored.add(e.amount());
+                case SETTLEMENT -> {
+                    restored = restored.add(e.amount());
+                    holdings.remove(e.contract());
+                }
+                case ORDER -> orderQuantities.put(e.ref(), e.quantity());
+                default -> {
+                }
+            }
+        }
+        holdings.values().removeIf(h -> h.quantity <= 0);
+        cash = restored;
+        sequence = highest;
+        Instant at = last == null ? clock.instant() : last;
+        int n = 0;
+        for (Map.Entry<String, Integer> o : orderQuantities.entrySet()) {
+            String contract = ledger.entries().stream()
+                    .filter(e -> e.kind() == LedgerEntry.Kind.ORDER && e.ref().equals(o.getKey()))
+                    .map(LedgerEntry::contract).findFirst().orElse(null);
+            if (contract == null) {
+                continue;
+            }
+            SimOrder stub = new SimOrder("sim-ord-restored-" + (++n), o.getKey(), OccSymbol.parse(contract),
+                    o.getKey().contains("-x-") ? LegSide.SELL : LegSide.BUY, OrderType.LIMIT, TimeInForce.DAY, null,
+                    Math.max(1, o.getValue()), at, at.atZone(MarketTime.ZONE).toLocalDate(), null);
+            stub.status = OrderStatus.CANCELED;
+            orders.put(stub.id, stub);
+        }
+    }
+
+    /** The number at the end of one of this broker's ids, such as 12 in {@code sim-fill-12}; 0 otherwise. */
+    private static long idNumber(String ref) {
+        if (ref == null || !ref.startsWith("sim-")) {
+            return 0;
+        }
+        int dash = ref.lastIndexOf('-');
+        try {
+            return Long.parseLong(ref.substring(dash + 1));
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+
     /** Puts a position into the account from outside, as a manual trade would. */
     synchronized void putPosition(OccSymbol contract, long quantity, BigDecimal avgPrice) {
         holdings.put(contract.compact(), new Holding(contract, quantity,
@@ -120,8 +206,9 @@ public class SimulatedPaperBroker implements Broker, PaperVenue {
             }
             BigDecimal qty = BigDecimal.valueOf(h.quantity);
             BigDecimal avg = h.costBasis.divide(qty.multiply(MULTIPLIER), 4, RoundingMode.HALF_EVEN);
+            long free = Math.max(0, h.quantity - workingSells(h.contract.compact()));
             out.add(new BrokerPosition(h.contract.compact(), h.contract, h.quantity, 100, avg,
-                    mark(h, now).multiply(qty).multiply(MULTIPLIER), h.costBasis));
+                    mark(h, now).multiply(qty).multiply(MULTIPLIER), h.costBasis, free));
         }
         return out;
     }
@@ -165,28 +252,23 @@ public class SimulatedPaperBroker implements Broker, PaperVenue {
         if (request.type() == OrderType.MARKET && !calendar.isOpen(now)) {
             throw new BrokerException.Rejected("Market orders are accepted only during the session", 422);
         }
+        if (expired(leg.contract(), now)) {
+            throw new BrokerException.Rejected(leg.contract().compact() + " has expired", 422);
+        }
         String key = leg.contract().compact();
+        BigDecimal reserve = null;
         if (leg.side() == LegSide.SELL) {
-            long held = Optional.ofNullable(holdings.get(key)).map(h -> h.quantity).orElse(0L);
-            long working = orders.values().stream()
-                    .filter(o -> o.open() && o.side == LegSide.SELL && o.contract.compact().equals(key))
-                    .mapToLong(SimOrder::remaining).sum();
-            if (request.quantity() > held - working) {
-                throw new BrokerException.Rejected("Selling " + request.quantity() + " " + key + " needs that many held;"
-                        + " " + (held - working) + " are free", 403);
-            }
+            checkSellable(key, request.quantity(), null);
         } else {
-            BigDecimal price = request.limitPrice() != null ? request.limitPrice()
+            reserve = request.limitPrice() != null ? request.limitPrice()
                     : quotes.option(leg.contract(), now).map(PaperQuote::ask).orElseThrow(
                             () -> new BrokerException.Rejected("No quote for " + key, 422));
-            BigDecimal cost = cost(price, request.quantity());
-            if (cost.compareTo(buyingPower()) > 0) {
-                throw new BrokerException.Rejected("Insufficient buying power for " + cost.toPlainString(), 403);
-            }
+            checkAffordable(cost(reserve, request.quantity()), null);
         }
         SimOrder order = new SimOrder("sim-ord-" + (++sequence), request.clientOrderId(), leg.contract(), leg.side(),
                 request.type(), request.timeInForce(), request.limitPrice(), request.quantity(), now,
                 now.atZone(MarketTime.ZONE).toLocalDate(), null);
+        order.reservePrice = reserve;
         orders.put(order.id, order);
         if (calendar.isOpen(now)) {
             tryFill(order, now);
@@ -216,10 +298,26 @@ public class SimulatedPaperBroker implements Broker, PaperVenue {
         TimeInForce tif = replacement.timeInForce() != null ? replacement.timeInForce() : old.timeInForce;
         String clientId = replacement.newClientOrderId() != null ? replacement.newClientOrderId()
                 : old.clientOrderId + "-r";
+        // Checked as a new order would be, leaving out the old order's own reservation; a refusal
+        // leaves the old order working as it was.
+        if (orders.values().stream().anyMatch(o -> o.clientOrderId.equals(clientId))) {
+            throw new BrokerException.Rejected("client order id " + clientId + " is already used", 422);
+        }
+        if (quantity < 1) {
+            throw new BrokerException.Rejected("A replacement needs at least one contract", 422);
+        }
+        BigDecimal reserve = null;
+        if (old.side == LegSide.SELL) {
+            checkSellable(old.contract.compact(), quantity, old);
+        } else {
+            reserve = limit != null ? limit : old.reservePrice;
+            checkAffordable(cost(reserve, quantity), old);
+        }
         old.status = OrderStatus.CANCELED;
         old.updatedAt = now;
         SimOrder next = new SimOrder("sim-ord-" + (++sequence), clientId, old.contract, old.side, old.type, tif, limit,
                 quantity, now, now.atZone(MarketTime.ZONE).toLocalDate(), old.id);
+        next.reservePrice = reserve;
         old.replacedBy = next.id;
         orders.put(next.id, next);
         if (calendar.isOpen(now)) {
@@ -281,6 +379,7 @@ public class SimulatedPaperBroker implements Broker, PaperVenue {
         }
         Instant now = clock.instant();
         expireDayOrders(now);
+        expireOrdersForExpiredContracts(now);
         settleExpirations(now);
         if (!calendar.isOpen(now)) {
             return;
@@ -307,17 +406,35 @@ public class SimulatedPaperBroker implements Broker, PaperVenue {
         }
     }
 
+    /** An order in a contract that has expired can never fill; one left working is expired with it. */
+    private void expireOrdersForExpiredContracts(Instant now) {
+        for (SimOrder order : orders.values()) {
+            if (order.open() && expired(order.contract, now)) {
+                order.status = OrderStatus.EXPIRED;
+                order.updatedAt = now;
+            }
+        }
+    }
+
+    private Instant settleAt(LocalDate expiry) {
+        return calendar.closeOf(expiry).orElse(expiry.plusDays(1).atStartOfDay(MarketTime.ZONE).toInstant());
+    }
+
+    private boolean expired(OccSymbol contract, Instant now) {
+        return !now.isBefore(settleAt(contract.expiration()));
+    }
+
     private void settleExpirations(Instant now) {
         Iterator<Holding> it = holdings.values().iterator();
         while (it.hasNext()) {
             Holding h = it.next();
             LocalDate expiry = h.contract.expiration();
-            Instant settleAt = calendar.closeOf(expiry)
-                    .orElse(expiry.plusDays(1).atStartOfDay(MarketTime.ZONE).toInstant());
+            Instant settleAt = settleAt(expiry);
             if (h.quantity == 0 || now.isBefore(settleAt)) {
                 continue;
             }
-            Optional<BigDecimal> spot = quotes.underlying(h.contract.root(), now);
+            // The price at the expiration close, even when settling later after an outage.
+            Optional<BigDecimal> spot = quotes.underlying(h.contract.root(), settleAt);
             if (spot.isEmpty()) {
                 continue; // cannot settle without the underlying's price; retried on the next pass
             }
@@ -336,6 +453,11 @@ public class SimulatedPaperBroker implements Broker, PaperVenue {
     }
 
     private void tryFill(SimOrder order, Instant now) {
+        if (expired(order.contract, now)) {
+            order.status = OrderStatus.EXPIRED;
+            order.updatedAt = now;
+            return;
+        }
         Optional<PaperQuote> quote = quotes.option(order.contract, now);
         if (quote.isEmpty()) {
             return;
@@ -357,9 +479,16 @@ public class SimulatedPaperBroker implements Broker, PaperVenue {
         Holding h = holdings.computeIfAbsent(key, k -> new Holding(order.contract, 0, BigDecimal.ZERO));
         if (order.side == LegSide.SELL) {
             quantity = (int) Math.min(quantity, h.quantity);
-            if (quantity <= 0) {
-                return;
-            }
+        } else {
+            // Funding is checked again at each fill: cash held back for other working buys is not
+            // spent, so a market order or a changed price can never take the account below zero.
+            BigDecimal unit = price.multiply(MULTIPLIER).add(fillModel.commissionPerContract());
+            BigDecimal free = cash.subtract(reserved(order));
+            long affordable = free.signum() <= 0 ? 0 : free.divide(unit, 0, RoundingMode.FLOOR).longValue();
+            quantity = (int) Math.min(quantity, affordable);
+        }
+        if (quantity <= 0) {
+            return;
         }
         BigDecimal gross = price.multiply(BigDecimal.valueOf(quantity)).multiply(MULTIPLIER);
         BigDecimal commission = fillModel.commissionPerContract().multiply(BigDecimal.valueOf(quantity));
@@ -399,13 +528,45 @@ public class SimulatedPaperBroker implements Broker, PaperVenue {
     }
 
     private BigDecimal buyingPower() {
+        return cash.subtract(reserved(null)).max(BigDecimal.ZERO);
+    }
+
+    /**
+     * Cash held back for the rest of every working buy but {@code except}: at its limit, or for a
+     * market order at the ask when it was sent.
+     */
+    private BigDecimal reserved(SimOrder except) {
         BigDecimal reserved = BigDecimal.ZERO;
         for (SimOrder o : orders.values()) {
-            if (o.open() && o.side == LegSide.BUY && o.limit != null) {
-                reserved = reserved.add(cost(o.limit, o.remaining()));
+            if (o != except && o.open() && o.side == LegSide.BUY && o.reservePrice != null) {
+                reserved = reserved.add(cost(o.reservePrice, o.remaining()));
             }
         }
-        return cash.subtract(reserved).max(BigDecimal.ZERO);
+        return reserved;
+    }
+
+    private void checkAffordable(BigDecimal cost, SimOrder except) {
+        BigDecimal power = cash.subtract(reserved(except)).max(BigDecimal.ZERO);
+        if (cost.compareTo(power) > 0) {
+            throw new BrokerException.Rejected("Insufficient buying power for " + cost.toPlainString(), 403);
+        }
+    }
+
+    private void checkSellable(String key, int quantity, SimOrder except) {
+        long held = Optional.ofNullable(holdings.get(key)).map(h -> h.quantity).orElse(0L);
+        long working = orders.values().stream()
+                .filter(o -> o != except && o.open() && o.side == LegSide.SELL && o.contract.compact().equals(key))
+                .mapToLong(SimOrder::remaining).sum();
+        if (quantity > held - working) {
+            throw new BrokerException.Rejected("Selling " + quantity + " " + key + " needs that many held; "
+                    + (held - working) + " are free", 403);
+        }
+    }
+
+    private long workingSells(String key) {
+        return orders.values().stream()
+                .filter(o -> o.open() && o.side == LegSide.SELL && o.contract.compact().equals(key))
+                .mapToLong(SimOrder::remaining).sum();
     }
 
     private BigDecimal cost(BigDecimal price, int quantity) {
@@ -446,6 +607,8 @@ public class SimulatedPaperBroker implements Broker, PaperVenue {
         final LocalDate tradeDate;
         final String replaces;
         String replacedBy;
+        /** The price cash is held back at for a buy: its limit, or the ask when a market buy was sent. */
+        BigDecimal reservePrice;
         int filled;
         BigDecimal filledNotional = BigDecimal.ZERO;
         OrderStatus status = OrderStatus.SUBMITTED;
@@ -480,7 +643,8 @@ public class SimulatedPaperBroker implements Broker, PaperVenue {
             BigDecimal avg = filled == 0 ? null
                     : filledNotional.divide(BigDecimal.valueOf(filled), 4, RoundingMode.HALF_EVEN);
             return new BrokerOrder(id, clientOrderId, contract.compact(), status.name().toLowerCase(), status, quantity,
-                    filled, avg, limit, replaces, replacedBy, submittedAt, updatedAt, List.of());
+                    filled, avg, limit, replaces, replacedBy, submittedAt, updatedAt, List.of(),
+                    side.name().toLowerCase(), side == LegSide.BUY ? "buy_to_open" : "sell_to_close");
         }
     }
 }

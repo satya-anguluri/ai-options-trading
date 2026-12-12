@@ -2,17 +2,21 @@ package com.aioptionstrading.paper;
 
 import com.aioptionstrading.broker.BrokerFill;
 import com.aioptionstrading.broker.OptionEvent;
+import com.aioptionstrading.common.MarketTime;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * A paper portfolio's timestamped performance record: every fill, commission, settlement, operating
@@ -45,6 +49,17 @@ public class PerformanceLedger {
         return store.entries(portfolio);
     }
 
+    /**
+     * Every entry in the order things happened. Stores return entries in the order they were added,
+     * which is not always execution order: fills are collected order by order. The sort is stable,
+     * so entries at the same moment keep the order they were added in (a commission before its fill).
+     */
+    public List<LedgerEntry> chronological() {
+        List<LedgerEntry> all = new ArrayList<>(entries());
+        all.sort(Comparator.comparing(LedgerEntry::at));
+        return all;
+    }
+
     public void recordOrder(String clientOrderId, String contract, int quantity, Instant at, String note) {
         store.append(new LedgerEntry(portfolio, at, LedgerEntry.Kind.ORDER, clientOrderId, contract, quantity, null,
                 BigDecimal.ZERO, note));
@@ -70,8 +85,13 @@ public class PerformanceLedger {
                 fill.quantity(), fill.price(), buy ? gross.negate() : gross, null));
     }
 
+    /**
+     * Records an expiration or exercise. Paper portfolios only hold long contracts, and a settlement
+     * closes them, so the quantity is kept as the number of contracts closed whatever sign the broker
+     * reports it with (Alpaca reports expirations of long contracts as negative).
+     */
     public boolean recordSettlement(OptionEvent event, Instant at) {
-        int quantity = event.quantity() == null ? 0 : event.quantity().intValue();
+        int quantity = event.quantity() == null ? 0 : event.quantity().abs().intValue();
         return store.append(new LedgerEntry(portfolio, at, LedgerEntry.Kind.SETTLEMENT, event.brokerEventId(),
                 event.symbol(), quantity, event.price(), event.netAmount() == null ? BigDecimal.ZERO : event.netAmount(),
                 event.description()));
@@ -85,6 +105,64 @@ public class PerformanceLedger {
     public boolean recordOperatingCost(LocalDate day, BigDecimal amount, Instant at) {
         return store.append(new LedgerEntry(portfolio, at, LedgerEntry.Kind.OPERATING_COST, day.toString(), null, 0,
                 null, amount.negate(), "Daily share of the monthly operating cost"));
+    }
+
+    /** Records that a recorded order is known not to be at the broker, and why. */
+    public boolean recordOrderResolved(String clientOrderId, Instant at, String why) {
+        return store.append(new LedgerEntry(portfolio, at, LedgerEntry.Kind.ORDER_RESOLVED, clientOrderId, null, 0,
+                null, BigDecimal.ZERO, why));
+    }
+
+    /** Client order ids recorded as known not to be at the broker. */
+    public Set<String> resolvedOrderIds() {
+        Set<String> ids = new HashSet<>();
+        for (LedgerEntry e : entries()) {
+            if (e.kind() == LedgerEntry.Kind.ORDER_RESOLVED) {
+                ids.add(e.ref());
+            }
+        }
+        return ids;
+    }
+
+    /** Records a contract's risk details as of {@code at}. */
+    public boolean recordRiskInfo(String contract, RiskInfo info, Instant at) {
+        return store.append(new LedgerEntry(portfolio, at, LedgerEntry.Kind.RISK_INFO, contract + "@" + at, contract,
+                0, null, BigDecimal.ZERO, info.encode()));
+    }
+
+    /** The newest recorded risk details of each contract. */
+    public Map<String, RiskInfo> riskInfo() {
+        Map<String, RiskInfo> info = new HashMap<>();
+        for (LedgerEntry e : chronological()) {
+            if (e.kind() == LedgerEntry.Kind.RISK_INFO && e.note() != null) {
+                info.put(e.contract(), RiskInfo.decode(e.note()));
+            }
+        }
+        return info;
+    }
+
+    /** The highest equity recorded, and at least the starting cash. */
+    public BigDecimal peakEquity() {
+        BigDecimal peak = startingCash;
+        for (LedgerEntry e : entries()) {
+            if (e.kind() == LedgerEntry.Kind.EQUITY) {
+                peak = peak.max(e.amount());
+            }
+        }
+        return peak;
+    }
+
+    /** The first equity recorded on {@code day} in New York time, if any. */
+    public Optional<BigDecimal> firstEquityOn(LocalDate day) {
+        return chronological().stream()
+                .filter(e -> e.kind() == LedgerEntry.Kind.EQUITY
+                        && e.at().atZone(MarketTime.ZONE).toLocalDate().equals(day))
+                .map(LedgerEntry::amount).findFirst();
+    }
+
+    /** When the first entry was recorded, if any. */
+    public Optional<Instant> firstEntryAt() {
+        return entries().stream().map(LedgerEntry::at).min(Comparator.naturalOrder());
     }
 
     public void recordEquity(Instant at, BigDecimal equity) {
@@ -142,8 +220,19 @@ public class PerformanceLedger {
         return open;
     }
 
+    /** The summary, counting Monday to Friday as trading days; see {@link #summary(Predicate)}. */
     public Summary summary() {
-        List<LedgerEntry> all = entries();
+        return summary(day -> day.getDayOfWeek().getValue() <= 5);
+    }
+
+    /**
+     * Replays the record in the order things happened.
+     *
+     * @param tradingDay which dates the exchange was open; equity readings on other days still count
+     *                   toward performance but not toward the number of trading days
+     */
+    public Summary summary(Predicate<LocalDate> tradingDay) {
+        List<LedgerEntry> all = chronological();
         BigDecimal commissions = BigDecimal.ZERO;
         BigDecimal operating = BigDecimal.ZERO;
         BigDecimal equity = startingCash;
@@ -165,10 +254,16 @@ public class PerformanceLedger {
                 case OPERATING_COST -> operating = operating.add(e.amount().negate());
                 case EQUITY -> {
                     equity = e.amount();
-                    days.add(e.at().atZone(com.aioptionstrading.common.MarketTime.ZONE).toLocalDate());
-                    peak = peak.max(equity);
+                    LocalDate day = e.at().atZone(MarketTime.ZONE).toLocalDate();
+                    if (tradingDay.test(day)) {
+                        days.add(day);
+                    }
+                    // Operating costs never reduce the broker's equity, so drawdown is measured on
+                    // equity less the costs charged so far, as the net result is.
+                    BigDecimal net = equity.subtract(operating);
+                    peak = peak.max(net);
                     if (peak.signum() > 0) {
-                        maxDrawdown = maxDrawdown.max(peak.subtract(equity).divide(peak, 6, RoundingMode.HALF_EVEN));
+                        maxDrawdown = maxDrawdown.max(peak.subtract(net).divide(peak, 6, RoundingMode.HALF_EVEN));
                     }
                 }
                 case BUY, ADOPTED -> open.computeIfAbsent(e.contract(), RoundTrip::new).add(e.amount(), e.quantity(),
@@ -198,7 +293,10 @@ public class PerformanceLedger {
     }
 
     /**
+     * @param peakEquity    the highest equity less the operating costs charged by then
+     * @param maxDrawdown   the largest fall from that peak, measured the same way
      * @param netAfterCosts equity change less operating costs; commissions are already in equity
+     * @param tradingDays   distinct exchange sessions with an equity reading
      */
     public record Summary(String portfolio, BigDecimal startingCash, BigDecimal equity, BigDecimal peakEquity,
             BigDecimal maxDrawdown, BigDecimal commissions, BigDecimal operatingCosts, BigDecimal netAfterCosts,

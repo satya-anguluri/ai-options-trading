@@ -10,6 +10,7 @@ import com.aioptionstrading.broker.BrokerPosition;
 import com.aioptionstrading.broker.MarketClock;
 import com.aioptionstrading.broker.OptionEvent;
 import com.aioptionstrading.broker.OrderEligibility;
+import com.aioptionstrading.broker.OrderNotEligibleException;
 import com.aioptionstrading.broker.OrderSubmission;
 import com.aioptionstrading.common.MarketTime;
 import com.aioptionstrading.decision.DecisionType;
@@ -59,6 +60,11 @@ import org.slf4j.LoggerFactory;
  * stage, and sent through {@link OrderSubmission}, so running a tick twice, or after a restart, never
  * sends the same order twice. It places paper orders only: it is given a paper {@link Broker}, and
  * refuses one whose capabilities do not say paper.
+ *
+ * <p>What it must not forget across a restart comes from the ledger: an order recorded as sent that
+ * the broker does not show stays unknown, and blocks entries, until the ledger says it was resolved;
+ * the equity peak and the day's starting equity; the risk details of what it holds; and where to
+ * read settlements from.
  */
 public class PaperTradingEngine {
 
@@ -81,7 +87,7 @@ public class PaperTradingEngine {
 
     private final Set<String> unknownOrders = new LinkedHashSet<>();
     private final Set<String> settledOrders = new LinkedHashSet<>();
-    private final Map<String, Candidate> metadata = new HashMap<>();
+    private final Map<String, RiskInfo> metadata = new HashMap<>();
     private Instant lastEventCheck;
     private BigDecimal peakEquity;
     private LocalDate equityDay;
@@ -135,6 +141,38 @@ public class PaperTradingEngine {
                 : position.costBasis().multiply(BigDecimal.valueOf(missing))
                         .divide(BigDecimal.valueOf(position.quantity()), 4, RoundingMode.HALF_EVEN);
         ledger.recordAdoption(compactSymbol, missing, cost, clock.instant(), by);
+        if (position.isOption() && !ledger.riskInfo().containsKey(compactSymbol)) {
+            // The operator accepts the position as it is; its greeks are not known.
+            ledger.recordRiskInfo(compactSymbol, new RiskInfo(position.option().root(), null, null, null, null),
+                    clock.instant());
+        }
+    }
+
+    /**
+     * Records an operator's decision that an order with an unknown outcome never reached the broker,
+     * so it stops blocking new entries and may be sent again under the same id.
+     */
+    public void confirmAbsent(String clientOrderId, String by) {
+        if (broker.orderByClientOrderId(clientOrderId).isPresent()) {
+            throw new IllegalStateException("The broker has order " + clientOrderId + "; it is not absent");
+        }
+        ledger.recordOrderResolved(clientOrderId, clock.instant(), "Confirmed absent by " + by);
+        submission.confirmAbsent(clientOrderId);
+        unknownOrders.remove(clientOrderId);
+    }
+
+    /**
+     * When the kill switch is on, cancels this portfolio's working entry orders, so a resting buy
+     * cannot add exposure while trading is halted. The paper job calls it before matching; each tick
+     * calls it too. Returns what happened, for the tick's notes.
+     */
+    public List<String> cancelEntriesIfHalted() {
+        if (killSwitch.get() != KillSwitchState.HALTED) {
+            return List.of();
+        }
+        List<String> notes = new ArrayList<>();
+        cancelWorking(o -> isEntry(o) && isBuy(o), "the kill switch is on", notes);
+        return notes;
     }
 
     public TickReport tick() {
@@ -151,6 +189,7 @@ public class PaperTradingEngine {
         List<BrokerPosition> positions;
         MarketClock market;
         try {
+            notes.addAll(cancelEntriesIfHalted());
             collect(now);
             account = broker.account();
             positions = broker.positions();
@@ -170,6 +209,7 @@ public class PaperTradingEngine {
         unknownOrders.forEach(id -> notes.add("Order " + id + " has an unknown outcome; new entries wait until the"
                 + " broker confirms it"));
         boolean reconciled = mismatches.isEmpty() && unknownOrders.isEmpty();
+        restoreRiskInfo();
 
         if (!market.open()) {
             notes.add("The market is closed, so this tick only ran research");
@@ -179,17 +219,25 @@ public class PaperTradingEngine {
 
         TickReport.Status status;
         try {
-            RiskState state = riskState(account, positions, now, reconciled);
-            exitPositions(positions, account, market, state, now, actions, notes);
+            List<BrokerOrder> open = broker.openOrders();
+            List<String> unknownRisk = new ArrayList<>();
+            RiskState state = riskState(account, positions, open, now, reconciled, unknownRisk);
+            Set<String> exited = exitPositions(positions, open, account, market, state, now, actions, notes);
             KillSwitchState ks = killSwitch.get();
             if (ks == KillSwitchState.HALTED) {
                 notes.add("The kill switch is on, so only exits were considered");
                 status = TickReport.Status.HALTED;
-            } else if (!reconciled) {
+            } else if (!reconciled || !unknownOrders.isEmpty()) {
+                // Checked again after exits: an exit whose outcome is unknown blocks entries too.
                 notes.add("Broker state does not match the ledger, so no new positions were opened");
                 status = TickReport.Status.BLOCKED;
+            } else if (!unknownRisk.isEmpty()) {
+                unknownRisk.forEach(symbol -> notes.add("The risk details of " + symbol + " are not known, so its"
+                        + " exposure cannot be counted"));
+                notes.add("No new positions were opened while an exposure is unknown");
+                status = TickReport.Status.BLOCKED;
             } else {
-                enterPositions(account, positions, market, state, now, actions, notes);
+                enterPositions(account, positions, exited, market, state, now, actions, notes);
                 status = actions.isEmpty() ? TickReport.Status.NO_TRADE : TickReport.Status.TRADED;
             }
         } catch (BrokerException e) {
@@ -199,14 +247,20 @@ public class PaperTradingEngine {
         return new TickReport(portfolio.id(), now, status, actions, notes, account.equity());
     }
 
-    /** Collects fills of every order the engine sent and settlements since the last look. */
+    /**
+     * Collects fills of every order the engine sent and settlements since the last look. A recorded
+     * order the broker does not show has an unknown outcome until the ledger says it was resolved,
+     * after a restart as much as before one.
+     */
     private void collect(Instant now) {
+        Set<String> resolved = ledger.resolvedOrderIds();
         for (String id : ledger.orderIds()) {
-            if (settledOrders.contains(id)) {
+            if (settledOrders.contains(id) || resolved.contains(id)) {
                 continue;
             }
             Optional<BrokerOrder> order = broker.orderByClientOrderId(id);
             if (order.isEmpty()) {
+                unknownOrders.add(id);
                 continue;
             }
             unknownOrders.remove(id);
@@ -217,12 +271,23 @@ public class PaperTradingEngine {
                 settledOrders.add(id);
             }
         }
+        if (lastEventCheck == null) {
+            // First look since start: read from the start of the record, so a settlement that came
+            // while the process was down is not missed. Recording one twice changes nothing.
+            lastEventCheck = ledger.firstEntryAt().orElse(now);
+        }
+        Map<String, Long> held = ledger.openQuantities();
         for (OptionEvent event : broker.optionEvents(lastEventCheck)) {
-            if (event.type() == OptionEvent.Type.EXPIRATION || event.type() == OptionEvent.Type.EXERCISE) {
+            if ((event.type() == OptionEvent.Type.EXPIRATION || event.type() == OptionEvent.Type.EXERCISE)
+                    && held.containsKey(event.symbol())) {
                 ledger.recordSettlement(event, now);
             }
         }
         lastEventCheck = now;
+    }
+
+    private void restoreRiskInfo() {
+        ledger.riskInfo().forEach(metadata::putIfAbsent);
     }
 
     private List<String> reconcile(List<BrokerPosition> positions) {
@@ -264,37 +329,71 @@ public class PaperTradingEngine {
 
     private void trackEquity(Instant now, BigDecimal equity) {
         LocalDate today = now.atZone(MarketTime.ZONE).toLocalDate();
+        if (equityDay == null) {
+            // After a restart the peak and the day's start come from the record, not from now.
+            peakEquity = peakEquity.max(ledger.peakEquity());
+        }
         if (!today.equals(equityDay)) {
             equityDay = today;
-            dayStartEquity = equity;
+            dayStartEquity = ledger.firstEquityOn(today).orElse(equity);
         }
         peakEquity = peakEquity.max(equity);
     }
 
-    private RiskState riskState(BrokerAccount account, List<BrokerPosition> positions, Instant now,
-            boolean reconciled) {
+    /**
+     * The risk picture: every held contract, and the unfilled rest of every working entry, since it
+     * can still fill. Symbols whose risk details are unknown are added to {@code unknownRisk}.
+     */
+    private RiskState riskState(BrokerAccount account, List<BrokerPosition> positions, List<BrokerOrder> open,
+            Instant now, boolean reconciled, List<String> unknownRisk) {
         List<Exposure> exposures = new ArrayList<>();
         for (BrokerPosition p : positions) {
             if (!p.isOption() || p.quantity() <= 0) {
                 continue;
             }
-            Candidate c = metadata.get(p.symbol());
             BigDecimal maxLoss = p.costBasis() == null ? BigDecimal.ZERO : p.costBasis().abs();
-            BigDecimal qty = BigDecimal.valueOf(p.quantity()).multiply(MULTIPLIER);
-            exposures.add(new Exposure(c == null ? p.option().root() : c.underlying(), c == null ? null : c.sector(),
-                    c == null ? null : c.correlationGroup(), maxLoss,
-                    c == null ? BigDecimal.ZERO : c.deltaPerShare().multiply(qty),
-                    c == null ? BigDecimal.ZERO : c.vegaPerShare().multiply(qty), maxLoss, p.symbol()));
+            exposures.add(exposure(p.symbol(), p.option(), p.quantity(), maxLoss, unknownRisk));
+        }
+        for (BrokerOrder o : open) {
+            int remaining = o.quantity() - o.filledQuantity();
+            if (!isEntry(o) || !isBuy(o) || remaining <= 0) {
+                continue;
+            }
+            OccSymbol contract = OccSymbol.parse(o.symbol());
+            BigDecimal price = o.limitPrice() != null ? o.limitPrice()
+                    : quotes.option(contract, now).map(PaperQuote::ask).orElse(BigDecimal.ZERO);
+            BigDecimal maxLoss = price.multiply(MULTIPLIER).add(commissionPerContract)
+                    .multiply(BigDecimal.valueOf(remaining));
+            exposures.add(exposure(o.symbol(), contract, remaining, maxLoss, unknownRisk));
         }
         BigDecimal cash = account.cash() == null ? BigDecimal.ZERO : account.cash();
         BigDecimal power = account.optionsBuyingPower() == null ? BigDecimal.ZERO : account.optionsBuyingPower();
-        // The broker's buying power already holds back working orders, so none are counted twice here.
+        // The broker's buying power already holds back working orders, so their cash is not counted
+        // twice here; only their exposure is added above.
         return new RiskState(now, account.equity(), peakEquity, account.equity().subtract(dayStartEquity), cash,
                 BigDecimal.ZERO, BigDecimal.ZERO, power, exposures, reconciled);
     }
 
-    private void exitPositions(List<BrokerPosition> positions, BrokerAccount account, MarketClock market,
-            RiskState state, Instant now, List<String> actions, List<String> notes) {
+    private Exposure exposure(String symbol, OccSymbol contract, long contracts, BigDecimal maxLoss,
+            List<String> unknownRisk) {
+        RiskInfo info = metadata.get(symbol);
+        if (info == null) {
+            unknownRisk.add(symbol);
+            info = new RiskInfo(contract.root(), null, null, null, null);
+        }
+        BigDecimal qty = BigDecimal.valueOf(contracts).multiply(MULTIPLIER);
+        return new Exposure(info.underlying(), info.sector(), info.correlationGroup(), maxLoss,
+                info.deltaPerShare().multiply(qty), info.vegaPerShare().multiply(qty), maxLoss, symbol);
+    }
+
+    /**
+     * Sells what the exit advisor says to sell. Before selling a contract, any working entry in it is
+     * cancelled, so a resting buy cannot fill later and rebuild the position. Returns the contracts
+     * exited this tick, which are not bought again in the same tick.
+     */
+    private Set<String> exitPositions(List<BrokerPosition> positions, List<BrokerOrder> open, BrokerAccount account,
+            MarketClock market, RiskState state, Instant now, List<String> actions, List<String> notes) {
+        Set<String> exited = new java.util.HashSet<>();
         LocalDate today = now.atZone(MarketTime.ZONE).toLocalDate();
         Set<String> sold = ledger.soldContracts();
         Map<String, BrokerPosition> bySymbol = new HashMap<>();
@@ -306,11 +405,18 @@ public class PaperTradingEngine {
                         quotes.option(p.option(), now).orElse(null), sold.contains(p.symbol()), today));
             }
         }
-        Map<String, Long> working = workingSells();
+        Map<String, Long> working = workingSells(open);
         for (ExitInstruction x : exits.exits(holdings, now)) {
             String symbol = x.contract().compact();
             BrokerPosition p = bySymbol.get(symbol);
             if (p == null) {
+                continue;
+            }
+            exited.add(symbol);
+            if (!cancelWorking(o -> isEntry(o) && isBuy(o) && o.symbol().equals(symbol),
+                    "it is being sold (" + x.reason() + ")", notes)) {
+                notes.add("Did not sell " + symbol + " yet: a working buy in it could not be cancelled for"
+                        + " certain; trying again next tick");
                 continue;
             }
             long free = p.quantity() - working.getOrDefault(symbol, 0L);
@@ -340,11 +446,13 @@ public class PaperTradingEngine {
                 working.merge(symbol, (long) verdict.approvedQuantity(), Long::sum);
             }
         }
+        return exited;
     }
 
-    private void enterPositions(BrokerAccount account, List<BrokerPosition> positions, MarketClock market,
-            RiskState state, Instant now, List<String> actions, List<String> notes) {
-        Set<String> sold = ledger.soldContracts();
+    private void enterPositions(BrokerAccount account, List<BrokerPosition> positions, Set<String> exited,
+            MarketClock market, RiskState state, Instant now, List<String> actions, List<String> notes) {
+        Set<String> sold = new java.util.HashSet<>(ledger.soldContracts());
+        sold.addAll(exited);
         Map<String, Long> held = new HashMap<>();
         positions.forEach(p -> held.merge(p.symbol(), p.quantity(), Long::sum));
         List<Candidate> ideas;
@@ -414,13 +522,18 @@ public class PaperTradingEngine {
                 continue;
             }
             int approved = verdict.approvedQuantity();
-            metadata.put(symbol, c);
+            RiskInfo info = RiskInfo.of(c);
+            metadata.put(symbol, info);
+            ledger.recordRiskInfo(symbol, info, now);
             BrokerOrderRequest request = new BrokerOrderRequest(entryId(c, stage), OrderType.LIMIT, TimeInForce.DAY, ask,
                     approved, List.of(new BrokerOrderRequest.Leg(c.contract(), LegSide.BUY, PositionEffect.OPEN, 1)));
             String what = "Buy " + approved + " " + symbol + " at " + ask.toPlainString()
                     + (c.stages() > 1 ? " (stage " + stage + " of " + c.stages() + ")" : "")
                     + (verdict.status() == RiskVerdict.Status.RESIZED ? ", resized from " + quantity : "");
             if (send(request, account, positions, market, now, what, actions, notes)) {
+                // Held from here on for the next candidate in the same contract, so two ideas in one
+                // tick cannot each size a full position.
+                held.merge(symbol, (long) approved, Long::sum);
                 BigDecimal cost = unitCost.multiply(BigDecimal.valueOf(approved));
                 state = state.withPending(new Exposure(c.underlying(), c.sector(), c.correlationGroup(), cost,
                         c.deltaPerShare().multiply(MULTIPLIER).multiply(BigDecimal.valueOf(approved)),
@@ -459,14 +572,58 @@ public class PaperTradingEngine {
             return false;
         } catch (BrokerException.Rejected e) {
             settledOrders.add(request.clientOrderId());
+            ledger.recordOrderResolved(request.clientOrderId(), now, "Rejected by the broker: " + e.getMessage());
             notes.add(what + ": the broker rejected it: " + e.getMessage());
             return false;
+        } catch (OrderNotEligibleException e) {
+            settledOrders.add(request.clientOrderId());
+            ledger.recordOrderResolved(request.clientOrderId(), now, "Not sent: " + e.getMessage());
+            notes.add(what + " is not eligible: " + e.getMessage());
+            return false;
+        } catch (BrokerException.Unavailable e) {
+            // Unavailable means nothing reached the broker (a lost reply is OutcomeUnknown instead).
+            settledOrders.add(request.clientOrderId());
+            ledger.recordOrderResolved(request.clientOrderId(), now, "Not sent: " + e.getMessage());
+            throw e;
         }
     }
 
-    private Map<String, Long> workingSells() {
-        Map<String, Long> working = new HashMap<>();
+    /**
+     * Cancels this portfolio's working orders that match. Returns false when a cancel's outcome is
+     * uncertain because the broker could not be reached; an order the broker says can no longer be
+     * cancelled has already finished, and counts as done.
+     */
+    private boolean cancelWorking(java.util.function.Predicate<BrokerOrder> which, String why, List<String> notes) {
+        boolean certain = true;
         for (BrokerOrder o : broker.openOrders()) {
+            if (!o.clientOrderId().startsWith(prefix()) || !which.test(o)) {
+                continue;
+            }
+            try {
+                if (broker.cancel(o.brokerOrderId())) {
+                    notes.add("Cancelled the rest of " + o.clientOrderId() + " because " + why);
+                }
+            } catch (BrokerException.NotFound e) {
+                // Already gone.
+            } catch (BrokerException e) {
+                certain = false;
+                notes.add("Could not cancel " + o.clientOrderId() + ": " + e.getMessage());
+            }
+        }
+        return certain;
+    }
+
+    private boolean isEntry(BrokerOrder o) {
+        return o.clientOrderId().startsWith(prefix() + "e-");
+    }
+
+    private static boolean isBuy(BrokerOrder o) {
+        return o.side() == null || "buy".equalsIgnoreCase(o.side());
+    }
+
+    private Map<String, Long> workingSells(List<BrokerOrder> open) {
+        Map<String, Long> working = new HashMap<>();
+        for (BrokerOrder o : open) {
             if (o.clientOrderId().startsWith(prefix() + "x-")) {
                 working.merge(o.symbol(), (long) (o.quantity() - o.filledQuantity()), Long::sum);
             }
@@ -475,13 +632,35 @@ public class PaperTradingEngine {
     }
 
     private String entryId(Candidate c, int stage) {
-        return clientId("e", c.id()) + "-" + stage;
+        return entryOrderId(c.id(), stage);
     }
 
+    /** The client order id of stage {@code stage} of the candidate with id {@code candidateId}. */
+    public String entryOrderId(String candidateId, int stage) {
+        return clientId("e", candidateId) + "-" + stage;
+    }
+
+    /**
+     * A client order id that is the same on every run for the same order and different for different
+     * ones: a short readable part for people, then a hash of the whole original, so two ids that share
+     * a beginning or differ only in characters a client id cannot hold still differ.
+     */
     private String clientId(String kind, String rest) {
-        String safe = rest.replaceAll("[^A-Za-z0-9_\\-:.]", "_");
-        String id = prefix() + kind + "-" + safe;
-        return id.length() > 60 ? id.substring(0, 60) : id;
+        String readable = rest.replaceAll("[^A-Za-z0-9]", "");
+        if (readable.length() > 20) {
+            readable = readable.substring(0, 20);
+        }
+        return prefix() + kind + "-" + readable + "-" + hash(rest);
+    }
+
+    private static String hash(String value) {
+        try {
+            byte[] digest = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            return java.util.HexFormat.of().formatHex(digest, 0, 8);
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private String prefix() {
@@ -489,8 +668,8 @@ public class PaperTradingEngine {
     }
 
     private String underlyingOf(BrokerPosition p) {
-        Candidate c = metadata.get(p.symbol());
-        return c != null ? c.underlying() : p.option().root();
+        RiskInfo info = metadata.get(p.symbol());
+        return info != null ? info.underlying() : p.option().root();
     }
 
     /** Every order id this engine has recorded with an unknown outcome. */

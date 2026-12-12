@@ -11,9 +11,16 @@ public final class PaperValidation {
     private PaperValidation() {
     }
 
+    /** Judges the record counting Monday to Friday as trading days. */
     public static PromotionReport report(PaperPortfolioConfig portfolio, PerformanceLedger ledger,
             ValidationPolicy policy, FillModel fills) {
-        PerformanceLedger.Summary s = ledger.summary();
+        return report(portfolio, ledger, policy, fills, PaperSessionCalendar.weekdays());
+    }
+
+    /** Judges the record counting only the sessions of {@code calendar} as trading days. */
+    public static PromotionReport report(PaperPortfolioConfig portfolio, PerformanceLedger ledger,
+            ValidationPolicy policy, FillModel fills, PaperSessionCalendar calendar) {
+        PerformanceLedger.Summary s = ledger.summary(day -> calendar.tradingDay(day).isPresent());
         List<String> reasons = new ArrayList<>();
         if (s.tradingDays() < policy.minTradingDays()) {
             reasons.add("Ran " + s.tradingDays() + " trading days; the policy needs " + policy.minTradingDays());

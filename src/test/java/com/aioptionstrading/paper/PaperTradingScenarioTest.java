@@ -108,7 +108,7 @@ class PaperTradingScenarioTest {
         TickReport done = h.run();
         assertThat(done.actions()).isEmpty();
         assertThat(h.held(SPY_CALL)).isEqualTo(6);
-        assertThat(h.broker.orderByClientOrderId("pp-p5k-e-spy-1-3")).isPresent();
+        assertThat(h.broker.orderByClientOrderId(h.engine.entryOrderId("spy-1", 3))).isPresent();
     }
 
     @Test
@@ -177,7 +177,7 @@ class PaperTradingScenarioTest {
         TickReport tick = h.run();
         assertThat(tick.status()).isEqualTo(TickReport.Status.NO_TRADE);
         assertThat(tick.notes()).anyMatch(n -> n.contains("risk check rejected it") && n.contains("liquidity"));
-        assertThat(h.broker.orderByClientOrderId("pp-p5k-e-spy-thin-1")).isEmpty();
+        assertThat(h.broker.orderByClientOrderId(h.engine.entryOrderId("spy-thin", 1))).isEmpty();
     }
 
     @Test
@@ -187,7 +187,7 @@ class PaperTradingScenarioTest {
         thin.ideas.add(Candidate.single("spy-1", SPY_CALL, "flow"));
 
         thin.run();
-        assertThat(thin.broker.orderByClientOrderId("pp-p5k-e-spy-1-1")).get()
+        assertThat(thin.broker.orderByClientOrderId(thin.engine.entryOrderId("spy-1", 1))).get()
                 .satisfies(o -> assertThat(o.status()).isEqualTo(OrderStatus.PARTIALLY_FILLED));
         assertThat(thin.held(SPY_CALL)).isEqualTo(2);
 

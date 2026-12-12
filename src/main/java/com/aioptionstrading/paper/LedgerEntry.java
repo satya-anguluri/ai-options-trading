@@ -17,6 +17,12 @@ public record LedgerEntry(String portfolio, Instant at, Kind kind, String ref, S
     public enum Kind {
         /** An order the engine sent; kept so that its fills can be collected after a restart. */
         ORDER,
+        /**
+         * An order recorded as sent that is known not to be at the broker: the broker refused it, it
+         * was never sent, or an operator confirmed it absent. Until then a recorded order the broker
+         * does not show has an unknown outcome and blocks new entries.
+         */
+        ORDER_RESOLVED,
         BUY,
         SELL,
         COMMISSION,
@@ -25,7 +31,9 @@ public record LedgerEntry(String portfolio, Instant at, Kind kind, String ref, S
         /** A position found at the broker and adopted by an operator, entered at its cost. */
         ADOPTED,
         OPERATING_COST,
-        EQUITY
+        EQUITY,
+        /** The risk details of a contract the engine bought, so they survive a restart. */
+        RISK_INFO
     }
 
     public LedgerEntry {

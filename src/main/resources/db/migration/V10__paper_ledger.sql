@@ -15,7 +15,7 @@ CREATE TABLE paper_ledger_entries (
     note         VARCHAR(300)   NULL,
     PRIMARY KEY (id),
     CONSTRAINT uq_paper_ledger_entry UNIQUE (portfolio, kind, ref),
-    CONSTRAINT ck_paper_ledger_kind CHECK (kind IN ('ORDER', 'BUY', 'SELL', 'COMMISSION', 'SETTLEMENT',
-        'ADOPTED', 'OPERATING_COST', 'EQUITY'))
+    CONSTRAINT ck_paper_ledger_kind CHECK (kind IN ('ORDER', 'ORDER_RESOLVED', 'BUY', 'SELL', 'COMMISSION',
+        'SETTLEMENT', 'ADOPTED', 'OPERATING_COST', 'EQUITY', 'RISK_INFO'))
 );
 CREATE INDEX ix_paper_ledger_time ON paper_ledger_entries (portfolio, recorded_at);

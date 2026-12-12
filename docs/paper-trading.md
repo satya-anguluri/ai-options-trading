@@ -23,14 +23,22 @@ first asking a simulated venue to match resting orders.
    before expiry, and sells half once at +50%. Each exit passes the risk gate as an EXIT or REDUCE.
 7. **Entries**, unless the kill switch is halted or reconciliation failed: size the position, check it
    with the Capital Guardian, check `OrderEligibility`, then send it through `OrderSubmission`.
+   Entries also wait while any order's outcome is unknown, and while a held contract has no recorded
+   risk details (underlying, sector, greeks).
+
+When the kill switch is halted, every tick (and the job, before the venue matches) first cancels
+working entry buys. An exit cancels the contract's working buys before it sells, and a contract that
+was exited is not entered again in the same tick. The risk gate sees the unfilled rest of each working
+buy as exposure, at its limit price plus commission.
 
 Every order passes the risk gate and the eligibility check first. The engine is the only path from a
 candidate to the broker.
 
 ## Idempotency and restarts
 
-Client order ids are derived from the portfolio, the candidate id and the stage, such as
-`pp-p5k-e-20261214-SPY-C600-2`. Before sending, `OrderSubmission` asks the broker for that id and does
+Client order ids are derived from the portfolio, the candidate id and the stage: `pp-p5k-e-`, up to 20
+letters and digits of the candidate id, a 16-character hash of the whole candidate id, then the stage.
+Two ideas that share a readable prefix never share an id; `entryOrderId` gives it. Before sending, `OrderSubmission` asks the broker for that id and does
 not send it again if the broker has it. A lost reply is looked up, not resent. Every order id is also
 written to the ledger before it is sent, so after a restart the new engine collects its fills and
 carries on. Running a tick twice, or the job twice, sends nothing twice.
@@ -39,7 +47,12 @@ The ledger lives in `paper_ledger_entries` (migration `V10`) through `JpaLedgerS
 `(portfolio, kind, ref)` is unique, so a fill, settlement or day's cost is recorded once.
 
 An order whose outcome is still unknown after the lookups blocks new entries until the broker shows
-it. If the broker never shows it, check by hand and restart the engine.
+it, and stays unknown across a restart, because the ledger keeps every order until it is resolved.
+If the broker never shows it, check by hand and call `confirmAbsent(id, by)`. The ledger also keeps
+each contract's risk details, the equity peak and each day's starting equity, so a restart neither
+forgets exposure nor resets the drawdown or daily loss limits. A restarted `SimulatedPaperBroker` is
+rebuilt from the ledger with `restore(ledger)`: cash, positions and id counters, with earlier orders
+shown as cancelled.
 
 ## Portfolios
 
@@ -66,7 +79,11 @@ and the next stage waits until the previous one is finished.
 - $0.65 commission per contract on every fill;
 - optional partial fills (`maxContractsPerMatch`) to model thin markets;
 - day orders expire at the close;
-- contracts settle at expiration for intrinsic value in cash; early assignment is not modelled;
+- contracts settle at expiration for intrinsic value in cash, at the underlying's price at the close
+  even when the settlement is processed later; early assignment is not modelled;
+- an order in an expired contract never fills, and a new one is refused;
+- a working buy holds back its cash (its limit, or the ask for a market order) and a fill never takes
+  cash below zero; a replacement is checked like a new order;
 - single-leg long options only.
 
 The simulated calendar has weekday sessions from 9:30 a.m. to 4 p.m. New York time plus the holidays
@@ -77,7 +94,9 @@ exchange calendar itself.
 
 `PerformanceLedger` keeps every order, fill, commission, settlement, operating cost and equity reading
 with its time. `summary()` gives closed trades with their profit or loss (losses included), wins,
-losses, commissions, operating costs, the net result after costs and the largest drawdown.
+losses, commissions, operating costs, the net result after costs and the largest drawdown. Entries are
+replayed in time order, the drawdown is measured on equity after operating costs, and only exchange
+trading days count toward the record's length.
 
 `PaperValidation.report(...)` judges the record against a `ValidationPolicy` (default
 `paper-validation-v1`: 40 trading days, 20 closed trades, at most a 20% drawdown, a profit after all

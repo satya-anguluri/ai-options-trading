@@ -42,6 +42,8 @@ final class PaperHarness {
     final AtomicReference<KillSwitchState> killSwitch = new AtomicReference<>(KillSwitchState.ACTIVE);
     final List<Candidate> ideas = new ArrayList<>();
     final List<Instant> research = new ArrayList<>();
+    /** Every risk state the engine asked the gate about, newest last. */
+    final List<com.aioptionstrading.risk.RiskState> riskStates = new ArrayList<>();
     final LedgerStore store;
     final PaperPortfolioConfig portfolio;
     final SimulatedPaperBroker broker;
@@ -56,10 +58,24 @@ final class PaperHarness {
     }
 
     PaperHarness(PaperPortfolioConfig portfolio, FillModel fills, LedgerStore store) {
+        this(portfolio, fills, store, false);
+    }
+
+    /** @param strictEvents whether the broker refuses a null cursor for option events, as Alpaca's does */
+    PaperHarness(PaperPortfolioConfig portfolio, FillModel fills, LedgerStore store, boolean strictEvents) {
         this.portfolio = portfolio;
         this.store = store;
-        this.broker = new SimulatedPaperBroker("acct-" + portfolio.id(), portfolio.startingCash(), quotes, calendar,
-                fills, clock);
+        this.broker = strictEvents
+                ? new SimulatedPaperBroker("acct-" + portfolio.id(), portfolio.startingCash(), quotes, calendar,
+                        fills, clock) {
+                    @Override
+                    public synchronized List<com.aioptionstrading.broker.OptionEvent> optionEvents(Instant after) {
+                        java.util.Objects.requireNonNull(after, "after");
+                        return super.optionEvents(after);
+                    }
+                }
+                : new SimulatedPaperBroker("acct-" + portfolio.id(), portfolio.startingCash(), quotes, calendar,
+                        fills, clock);
         this.engine = newEngine();
     }
 
@@ -76,9 +92,14 @@ final class PaperHarness {
                 research.add(now);
             }
         };
-        return new PaperTradingEngine(portfolio, broker, quotes, source, RuleExitAdvisor.defaults(),
-                new GuardianRiskGate(new CapitalGuardian(POLICY), killSwitch::get, clock), killSwitch::get,
-                new OrderSubmission(broker, 2, Duration.ZERO, d -> { }),
+        RiskGate guardian = new GuardianRiskGate(new CapitalGuardian(POLICY), killSwitch::get, clock);
+        RiskGate recording = (proposal, state) -> {
+            riskStates.add(state);
+            return guardian.check(proposal, state);
+        };
+        return new PaperTradingEngine(portfolio, broker, quotes, source, RuleExitAdvisor.defaults(), recording,
+                killSwitch::get,
+                new OrderSubmission(broker, 2, Duration.ZERO, d -> { }, clock),
                 new PerformanceLedger(portfolio.id(), portfolio.startingCash(), store),
                 broker.fillModel().commissionPerContract(), clock);
     }
