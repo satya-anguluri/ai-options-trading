@@ -1,0 +1,155 @@
+name: Deploy
+
+# Builds the image for a commit on main that passed CI and applies the paper-dev stack with it.
+# Runs only once the repository variable DEPLOY_ENABLED is "true", and each run waits for approval
+# when the paper-dev environment has required reviewers (see infra/terraform/README.md).
+# The repository is public, so its logs are too: only plan and apply summaries are printed.
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      allow_replacements:
+        description: Allow a plan that replaces or deletes resources other than the task definition
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy-paper-dev
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy to paper-dev
+    if: >-
+      vars.DEPLOY_ENABLED == 'true' && (
+        github.event_name == 'workflow_dispatch' || (
+          github.event.workflow_run.conclusion == 'success' &&
+          github.event.workflow_run.event == 'push' &&
+          github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-latest
+    environment: paper-dev
+    env:
+      AWS_REGION: us-east-1
+      REPOSITORY: ai-options-trading-paper-dev
+      COMMIT: ${{ github.event.workflow_run.head_sha || github.sha }}
+      TF_IN_AUTOMATION: "1"
+      TF_INPUT: "0"
+    defaults:
+      run:
+        working-directory: infra/terraform
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.COMMIT }}
+
+      - name: Settings
+        env:
+          ALLOWED_INGRESS_CIDRS: ${{ vars.ALLOWED_INGRESS_CIDRS }}
+          DOMAIN_NAME: ${{ vars.DOMAIN_NAME }}
+          HOSTED_ZONE_NAME: ${{ vars.HOSTED_ZONE_NAME }}
+          API_BOOTSTRAP_SECRET_ARN: ${{ vars.API_BOOTSTRAP_SECRET_ARN }}
+          OPTION_OMEGA_SECRET_ARN: ${{ vars.OPTION_OMEGA_SECRET_ARN }}
+          ALARM_EMAIL: ${{ vars.ALARM_EMAIL }}
+          TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+          TF_LOCK_TABLE: ${{ vars.TF_LOCK_TABLE }}
+        run: |
+          for v in ALLOWED_INGRESS_CIDRS DOMAIN_NAME TF_STATE_BUCKET TF_LOCK_TABLE; do
+            if [ -z "${!v}" ]; then echo "::error::Set the $v variable on the paper-dev environment"; exit 1; fi
+          done
+          # Keep the allowed addresses out of the public log.
+          for cidr in $(echo "$ALLOWED_INGRESS_CIDRS" | jq -r '.[]'); do
+            echo "::add-mask::$cidr"
+            echo "::add-mask::${cidr%/*}"
+          done
+          if [ -n "$ALARM_EMAIL" ]; then echo "::add-mask::$ALARM_EMAIL"; fi
+          {
+            echo "TF_VAR_environment=paper-dev"
+            echo "TF_VAR_aws_region=$AWS_REGION"
+            echo "TF_VAR_allowed_ingress_cidrs=$ALLOWED_INGRESS_CIDRS"
+            echo "TF_VAR_domain_name=$DOMAIN_NAME"
+            echo "TF_VAR_github_repository=$GITHUB_REPOSITORY"
+            echo "TF_VAR_terraform_state_bucket=$TF_STATE_BUCKET"
+            echo "TF_VAR_terraform_lock_table=$TF_LOCK_TABLE"
+            # Unset variables stay null in Terraform rather than empty strings.
+            if [ -n "$HOSTED_ZONE_NAME" ]; then echo "TF_VAR_hosted_zone_name=$HOSTED_ZONE_NAME"; fi
+            if [ -n "$API_BOOTSTRAP_SECRET_ARN" ]; then echo "TF_VAR_api_bootstrap_secret_arn=$API_BOOTSTRAP_SECRET_ARN"; fi
+            if [ -n "$OPTION_OMEGA_SECRET_ARN" ]; then echo "TF_VAR_option_omega_secret_arn=$OPTION_OMEGA_SECRET_ARN"; fi
+            if [ -n "$ALARM_EMAIL" ]; then echo "TF_VAR_alarm_email=$ALARM_EMAIL"; fi
+            echo "TF_STATE_BUCKET=$TF_STATE_BUCKET"
+            echo "TF_LOCK_TABLE=$TF_LOCK_TABLE"
+          } >> "$GITHUB_ENV"
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: us-east-1
+          mask-aws-account-id: true
+
+      - name: Sign in to the image registry
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push the image
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+        run: |
+          image="$REGISTRY/$REPOSITORY"
+          if aws ecr describe-images --repository-name "$REPOSITORY" --image-ids "imageTag=$COMMIT" > /dev/null 2>&1; then
+            echo "Image for $COMMIT already pushed"
+          else
+            docker build -t "$image:$COMMIT" ../..
+            docker push "$image:$COMMIT" > /dev/null
+          fi
+          digest=$(aws ecr describe-images --repository-name "$REPOSITORY" --image-ids "imageTag=$COMMIT" \
+            --query 'imageDetails[0].imageDigest' --output text)
+          echo "TF_VAR_container_image=$image@$digest" >> "$GITHUB_ENV"
+          echo "Image $digest"
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+
+      - name: Init
+        run: |
+          terraform init -no-color \
+            -backend-config="bucket=$TF_STATE_BUCKET" \
+            -backend-config="key=ai-options-trading/paper-dev/terraform.tfstate" \
+            -backend-config="region=$AWS_REGION" \
+            -backend-config="dynamodb_table=$TF_LOCK_TABLE" \
+            -backend-config="encrypt=true" > init.log 2>&1 || { tail -n 20 init.log; exit 1; }
+          echo "Initialized"
+
+      - name: Plan
+        env:
+          ALLOW_REPLACEMENTS: ${{ inputs.allow_replacements || false }}
+        run: |
+          terraform plan -no-color -out=tfplan > plan.log 2>&1 || { grep -E '^(Error|│)' plan.log; exit 1; }
+          grep -E '^(Plan:|No changes)' plan.log
+          terraform show -json tfplan > plan.json
+          # Updating the image replaces the task definition; anything else being removed needs a
+          # deliberate run with allow_replacements.
+          removed=$(jq -r '[.resource_changes[]
+            | select(.change.actions | index("delete"))
+            | select(.type != "aws_ecs_task_definition") | .address] | join(", ")' plan.json)
+          if [ -n "$removed" ] && [ "$ALLOW_REPLACEMENTS" != "true" ]; then
+            echo "::error::This plan replaces or deletes: $removed. Run the workflow by hand with allow_replacements if that is intended."
+            exit 1
+          fi
+
+      - name: Apply
+        run: |
+          terraform apply -no-color tfplan > apply.log 2>&1 || { grep -E '^(Error|│)' apply.log; exit 1; }
+          grep -E '^Apply complete' apply.log
+
+      - name: Wait for the app to be healthy
+        run: |
+          aws ecs wait services-stable --cluster aot-paper-dev --services aot-paper-dev
+          echo "Service is stable"

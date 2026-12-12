@@ -19,5 +19,10 @@ container_image       = "123456789012.dkr.ecr.us-east-1.amazonaws.com/ai-options
 # The secret holds {"token_key": "<openssl rand -base64 32>"}; see docs/option-omega.md.
 # option_omega_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:aot-paper-dev/option-omega-AbCdEf"
 
+# Optional: let GitHub Actions deploy this stack (see README). Use your backend config's names.
+# github_repository      = "satya-anguluri/ai-options-trading"
+# terraform_state_bucket = "your-terraform-state-bucket"
+# terraform_lock_table   = "your-terraform-lock-table"
+
 # Optional: alarm notifications by email.
 # alarm_email = "you@example.com"

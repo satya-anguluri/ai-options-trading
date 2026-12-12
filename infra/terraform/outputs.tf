@@ -32,3 +32,8 @@ output "alarm_topic_arn" {
   description = "SNS topic that receives alarm notifications."
   value       = aws_sns_topic.alarms.arn
 }
+
+output "github_deploy_role_arn" {
+  description = "Role GitHub Actions assumes to deploy; set it as the AWS_DEPLOY_ROLE_ARN variable."
+  value       = local.github_deploy ? aws_iam_role.github_deploy[0].arn : null
+}
