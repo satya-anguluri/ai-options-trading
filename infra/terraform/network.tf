@@ -41,6 +41,7 @@ resource "aws_subnet" "private" {
 }
 
 resource "aws_eip" "nat" {
+  count  = var.use_nat_gateway ? 1 : 0
   domain = "vpc"
 
   tags = {
@@ -48,9 +49,12 @@ resource "aws_eip" "nat" {
   }
 }
 
-# One NAT gateway keeps cost down; tasks need outbound HTTPS to market-data and broker APIs.
+# Optional. With it, tasks run in the private subnets and reach market-data and broker APIs through
+# one NAT gateway. Without it (the default, about $35 a month less), tasks run in the public subnets
+# with a public address; their security group still admits only the load balancer.
 resource "aws_nat_gateway" "this" {
-  allocation_id = aws_eip.nat.id
+  count         = var.use_nat_gateway ? 1 : 0
+  allocation_id = aws_eip.nat[0].id
   subnet_id     = aws_subnet.public[0].id
 
   tags = {
@@ -76,9 +80,12 @@ resource "aws_route_table" "public" {
 resource "aws_route_table" "private" {
   vpc_id = aws_vpc.this.id
 
-  route {
-    cidr_block     = "0.0.0.0/0"
-    nat_gateway_id = aws_nat_gateway.this.id
+  dynamic "route" {
+    for_each = aws_nat_gateway.this
+    content {
+      cidr_block     = "0.0.0.0/0"
+      nat_gateway_id = route.value.id
+    }
   }
 
   tags = {
