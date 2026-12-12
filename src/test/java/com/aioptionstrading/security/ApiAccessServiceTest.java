@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.aioptionstrading.account.AccountService;
@@ -14,6 +16,7 @@ import java.time.ZoneOffset;
 import java.util.Optional;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.dao.DataIntegrityViolationException;
 
 class ApiAccessServiceTest {
@@ -61,5 +64,29 @@ class ApiAccessServiceTest {
         when(principals.save(any())).thenThrow(new DataIntegrityViolationException("disk"));
 
         assertThatThrownBy(access::bootstrap).isInstanceOf(DataIntegrityViolationException.class);
+    }
+
+    @Test
+    void aNewHashCreatesARecoveryAdminAlongsideTheLostOne() {
+        when(principals.findByTokenSha256(HASH)).thenReturn(Optional.empty());
+        when(principals.existsByRoleAndRevokedAtIsNull(ApiRole.ADMIN)).thenReturn(true);
+        when(principals.existsByName("bootstrap-admin")).thenReturn(true);
+
+        access.bootstrap();
+
+        ArgumentCaptor<ApiPrincipal> saved = ArgumentCaptor.forClass(ApiPrincipal.class);
+        verify(principals).save(saved.capture());
+        assertThat(saved.getValue().getName()).startsWith("bootstrap-admin-");
+        assertThat(saved.getValue().getRole()).isEqualTo(ApiRole.ADMIN);
+    }
+
+    @Test
+    void aHashAlreadyOnFileCreatesNothing() {
+        ApiPrincipal revoked = new ApiPrincipal("bootstrap-admin", HASH, ApiRole.ADMIN, Set.of(), clock.instant());
+        when(principals.findByTokenSha256(HASH)).thenReturn(Optional.of(revoked));
+
+        access.bootstrap();
+
+        verify(principals, never()).save(any());
     }
 }
