@@ -84,6 +84,22 @@ integrations:
     monthly-request-budget: ${UW_MONTHLY_REQUEST_BUDGET:}
     stream:
       enabled: ${UW_STREAM_ENABLED:false}
+  # Option Omega research over MCP. Off unless OPTION_OMEGA_ENABLED=true. Option Omega signs in in a
+  # browser: set the callback address and an encryption key, then an admin signs in once. A fixed
+  # OPTION_OMEGA_MCP_TOKEN is only for servers that issue one. Set the backtest tool and verified
+  # strategies only after listing the server's tools yourself; see docs/option-omega.md.
+  option-omega:
+    enabled: ${OPTION_OMEGA_ENABLED:false}
+    mcp-url: ${OPTION_OMEGA_MCP_URL:https://mcp.optionomega.com/mcp}
+    token: ${OPTION_OMEGA_MCP_TOKEN:}
+    oauth:
+      redirect-uri: ${OPTION_OMEGA_OAUTH_REDIRECT_URI:}
+      client-id: ${OPTION_OMEGA_OAUTH_CLIENT_ID:}
+      scope: ${OPTION_OMEGA_OAUTH_SCOPE:}
+      token-key: ${OPTION_OMEGA_TOKEN_KEY:}
+    backtest-tool: ${OPTION_OMEGA_BACKTEST_TOOL:}
+    verified-strategies: ${OPTION_OMEGA_VERIFIED_STRATEGIES:}
+    monthly-call-budget: ${OPTION_OMEGA_MONTHLY_CALL_BUDGET:}
   # Alpaca paper brokerage. Off unless ALPACA_ENABLED=true. It only ever talks to
   # https://paper-api.alpaca.markets with the TRADING_PAPER_BROKER_KEY_ID and
   # TRADING_PAPER_BROKER_SECRET keys, and refuses to start in a LIVE runtime.
