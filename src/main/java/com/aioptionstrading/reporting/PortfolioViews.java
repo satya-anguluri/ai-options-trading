@@ -24,7 +24,6 @@ public final class PortfolioViews {
     public static final String OBJECTIVE_DISCLAIMER = "A research objective to judge results against. It does not"
             + " make the system trade and is not a promise of returns.";
 
-    private static final BigDecimal MULTIPLIER = BigDecimal.valueOf(100);
 
     private PortfolioViews() {
     }
@@ -47,13 +46,17 @@ public final class PortfolioViews {
             }
             BigDecimal value = p.marketValue() == null ? BigDecimal.ZERO : p.marketValue();
             BigDecimal basis = p.costBasis() == null ? BigDecimal.ZERO : p.costBasis();
-            BigDecimal mark = value.divide(BigDecimal.valueOf(p.quantity()).multiply(MULTIPLIER), 4,
-                    RoundingMode.HALF_EVEN);
+            BigDecimal mark = value.divide(BigDecimal.valueOf(p.quantity()).multiply(BigDecimal.valueOf(p.multiplier())),
+                    4, RoundingMode.HALF_EVEN);
             Lot lot = lots.getOrDefault(p.symbol(), new Lot());
             BigDecimal back = lot.proceeds.min(lot.cost);
             BigDecimal atRisk = lot.cost.subtract(back).max(BigDecimal.ZERO);
-            if (lot.cost.signum() == 0) {
-                atRisk = basis; // not in the ledger: the whole cost basis is still at risk
+            if (p.quantity() < 0) {
+                // Residual risk is capital paid for long positions; a short paid nothing in.
+                back = BigDecimal.ZERO;
+                atRisk = BigDecimal.ZERO;
+            } else if (lot.cost.signum() == 0) {
+                atRisk = basis.max(BigDecimal.ZERO); // not in the ledger: the whole cost basis is still at risk
             }
             BigDecimal gain = value.subtract(basis);
             lines.add(new PortfolioView.PositionLine(p.symbol(), p.quantity(), p.avgEntryPrice(), mark, gain, back,

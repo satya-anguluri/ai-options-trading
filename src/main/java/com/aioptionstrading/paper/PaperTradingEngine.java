@@ -175,8 +175,16 @@ public class PaperTradingEngine {
         return notes;
     }
 
+    /** Reasons the risk gate gave for rejecting orders in the current tick, each once. */
+    private final List<String> riskRejections = new ArrayList<>();
+
+    private void rejected(RiskVerdict verdict) {
+        verdict.reasons().stream().filter(r -> !riskRejections.contains(r)).forEach(riskRejections::add);
+    }
+
     public TickReport tick() {
         Instant now = clock.instant();
+        riskRejections.clear();
         List<String> actions = new ArrayList<>();
         List<String> notes = new ArrayList<>();
         try {
@@ -244,7 +252,8 @@ public class PaperTradingEngine {
             notes.add("The broker failed partway through the tick: " + e.getMessage());
             status = TickReport.Status.OUTAGE;
         }
-        return new TickReport(portfolio.id(), now, status, actions, notes, account.equity());
+        return new TickReport(portfolio.id(), now, status, actions, notes, account.equity(),
+                List.copyOf(riskRejections));
     }
 
     /**
@@ -435,6 +444,7 @@ public class PaperTradingEngine {
             RiskVerdict verdict = risk.check(proposal, state);
             if (verdict.status() == RiskVerdict.Status.REJECTED) {
                 notes.add("Risk check rejected selling " + symbol + ": " + String.join("; ", verdict.reasons()));
+                rejected(verdict);
                 continue;
             }
             String id = clientId("x", today.format(DAY) + "-" + symbol + "-" + x.code() + quantity);
@@ -519,6 +529,7 @@ public class PaperTradingEngine {
             RiskVerdict verdict = risk.check(proposal, state);
             if (verdict.status() == RiskVerdict.Status.REJECTED) {
                 notes.add(c.id() + ": risk check rejected it: " + String.join("; ", verdict.reasons()));
+                rejected(verdict);
                 continue;
             }
             int approved = verdict.approvedQuantity();

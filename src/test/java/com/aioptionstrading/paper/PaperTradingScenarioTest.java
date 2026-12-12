@@ -177,6 +177,7 @@ class PaperTradingScenarioTest {
         TickReport tick = h.run();
         assertThat(tick.status()).isEqualTo(TickReport.Status.NO_TRADE);
         assertThat(tick.notes()).anyMatch(n -> n.contains("risk check rejected it") && n.contains("liquidity"));
+        assertThat(tick.riskRejections()).containsExactly("Fails liquidity checks");
         assertThat(h.broker.orderByClientOrderId(h.engine.entryOrderId("spy-thin", 1))).isEmpty();
     }
 

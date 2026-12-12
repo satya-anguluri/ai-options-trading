@@ -7,8 +7,11 @@ import com.aioptionstrading.paper.TickReport;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Turns a paper portfolio's ledger and tick reports into notifications. Each event has a stable key,
@@ -22,16 +25,31 @@ public class PaperNotifier {
         this.notifications = Objects.requireNonNull(notifications, "notifications");
     }
 
-    /** Raises entry, addition, exit and capital-recovered notifications for everything in the ledger. */
+    /**
+     * Raises entry, addition, exit and capital-recovered notifications for everything in the ledger.
+     * Capital counts as recovered once sales, after their commissions, have returned everything paid for
+     * the position, its buy commissions included.
+     */
     public void fromLedger(PerformanceLedger ledger) {
         String portfolio = ledger.portfolio();
         Map<String, Position> positions = new HashMap<>();
-        for (LedgerEntry e : ledger.entries()) {
+        List<LedgerEntry> entries = ledger.chronological();
+        Set<String> sales = new HashSet<>(); // a commission's ref is its fill's
+        entries.stream().filter(e -> e.kind() == LedgerEntry.Kind.SELL).forEach(e -> sales.add(e.ref()));
+        for (LedgerEntry e : entries) {
             if (e.contract() == null) {
                 continue;
             }
             Position p = positions.computeIfAbsent(e.contract(), c -> new Position());
             switch (e.kind()) {
+                case COMMISSION -> {
+                    // Recorded just before its fill: a buy's adds to the cost, a sale's comes off the proceeds.
+                    if (sales.contains(e.ref())) {
+                        p.proceeds = p.proceeds.add(e.amount());
+                    } else {
+                        p.cost = p.cost.add(e.amount().negate());
+                    }
+                }
                 case BUY, ADOPTED -> {
                     boolean adding = p.quantity > 0;
                     if (!adding) {
@@ -58,7 +76,7 @@ public class PaperNotifier {
                         p.recovered = true;
                         notifications.raise(portfolio, NotificationType.CAPITAL_RECOVERED,
                                 "recovered:" + e.contract() + ":" + p.opening, "Capital recovered on " + e.contract(),
-                                "Sales have returned the " + plain(p.cost) + " this position cost; the "
+                                "Sales have returned the " + plain(p.cost) + " this position cost, commissions included; the "
                                         + p.quantity + " still held are running on gains.");
                     }
                     if (all) {
@@ -71,7 +89,10 @@ public class PaperNotifier {
         }
     }
 
-    /** Raises an outage or risk notification for a tick that could not trade normally, once a day each. */
+    /**
+     * Raises an outage or risk notification for a tick that could not trade normally, once a day each. A
+     * tick in which the risk check rejected an order raises a risk notification whatever its status.
+     */
     public void fromTick(TickReport tick) {
         String day = tick.at().atZone(MarketTime.ZONE).toLocalDate().toString();
         String detail = tick.notes().isEmpty() ? "" : String.join(" ", tick.notes());
@@ -84,6 +105,10 @@ public class PaperNotifier {
                     "Kill switch is on", "Only exits are being considered. " + detail);
             default -> {
             }
+        }
+        if (!tick.riskRejections().isEmpty()) {
+            notifications.raise(tick.portfolio(), NotificationType.RISK_BREACH, "risk:" + day,
+                    "Risk limits stopped a paper trade", String.join("; ", tick.riskRejections()));
         }
     }
 

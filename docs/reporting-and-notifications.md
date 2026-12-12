@@ -15,7 +15,8 @@ Built from the broker's current state and the portfolio's ledger:
 - pending orders;
 - equity, cash and realized profit or loss (by average cost, commissions included);
 - **recovered capital**: cash already returned from open positions by partial sales, up to their cost;
-- **residual risk**: what open long options could still lose, their cost less what has been recovered;
+- **residual risk**: what open long options could still lose, their cost less what has been recovered
+  (shorts add none; marks use each position's own multiplier, so shares and adjusted contracts are right);
 - reinvestment or withdrawal **proposals**. They are suggestions only; nothing moves until the owner
   decides;
 - an optional daily profit ambition, shown with today's progress as a **research objective**. It never
@@ -33,7 +34,11 @@ ledger's own net result after costs.
 `NotificationService.raise(portfolio, type, dedupKey, title, body)` keeps one notification per
 `(portfolio, dedupKey)` (migration `V11__notifications.sql`), so the same event raised twice is one
 notification. Each records its delivery status (PENDING, SENT, FAILED), attempts and last error;
-`deliverPending()` retries up to `notifications.max-attempts` (default 5).
+`deliverPending()` retries up to `notifications.max-attempts` (default 5). It locks the pending rows
+while it delivers, so two overlapping runs never send the same notification twice. A duplicate raise is
+an insert that does nothing, so two callers raising the same new key at once both get the one row
+without an error. A key longer than 120 characters is stored as its first 100 characters plus a hash,
+the same way for storing and lookup.
 
 `PaperNotifier` raises them from the paper record:
 
@@ -41,9 +46,9 @@ notification. Each records its delivery status (PENDING, SENT, FAILED), attempts
 | --- | --- |
 | ENTRY, ADDITION | a buy opens or adds to a position (key: the fill) |
 | PARTIAL_EXIT, EXIT | a sale or settlement reduces or closes it (key: the fill) |
-| CAPITAL_RECOVERED | sales have returned what an open position cost |
+| CAPITAL_RECOVERED | sales, after their commissions, have returned what an open position cost, buy commissions included |
 | OUTAGE | the paper broker could not be reached (once a day) |
-| RISK_BREACH | entries paused by reconciliation, or the kill switch on (once a day each) |
+| RISK_BREACH | entries paused by reconciliation, the kill switch on, or a risk limit rejecting an order (once a day each) |
 | THESIS_INVALIDATED | `thesisInvalidated(portfolio, candidateId, reason)`, called by the strategy |
 
 The default channel writes to the application log and needs no credentials. A mail or chat channel is

@@ -4,7 +4,6 @@ import java.time.Clock;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
-import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
@@ -29,25 +28,35 @@ public class NotificationService {
         this.clock = Objects.requireNonNull(clock, "clock");
     }
 
-    /** Raises a notification unless one with the same key exists. Returns the one that is kept. */
+    /**
+     * Raises a notification unless one with the same key exists. Returns the one that is kept. Two callers
+     * raising the same new key at once both get the one row: the insert is a no-op for the second, so
+     * neither caller's transaction is rolled back.
+     */
     @Transactional
     public Notification raise(String portfolio, NotificationType type, String dedupKey, String title, String body) {
-        Optional<Notification> existing = repository.findByPortfolioAndDedupKey(portfolio, dedupKey);
+        Notification n = new Notification(portfolio, type, dedupKey, title, body, clock.instant());
+        Optional<Notification> existing = repository.findByPortfolioAndDedupKey(portfolio, n.getDedupKey());
         if (existing.isPresent()) {
             return existing.get();
         }
-        try {
-            return repository.saveAndFlush(new Notification(portfolio, type, dedupKey, title, body, clock.instant()));
-        } catch (DataIntegrityViolationException e) {
-            return repository.findByPortfolioAndDedupKey(portfolio, dedupKey).orElseThrow(() -> e);
-        }
+        repository.insertIfAbsent(n.getPortfolio(), n.getType().name(), n.getDedupKey(), n.getTitle(), n.getBody(),
+                n.getCreatedAt());
+        return repository.lockByPortfolioAndDedupKey(portfolio, n.getDedupKey())
+                .orElseThrow(() -> new IllegalStateException("Notification " + dedupKey + " was not stored"));
     }
 
-    /** Tries every pending notification once. Returns how many were sent. */
+    /**
+     * Tries every pending notification once. Returns how many were sent. The pending rows stay locked
+     * until this returns, so overlapping runs never deliver the same notification twice.
+     */
     @Transactional
     public int deliverPending() {
         int sent = 0;
-        for (Notification n : repository.findByStatusOrderByIdAsc(DeliveryStatus.PENDING)) {
+        for (Notification n : repository.lockByStatus(DeliveryStatus.PENDING)) {
+            if (n.getStatus() != DeliveryStatus.PENDING) {
+                continue;
+            }
             try {
                 channel.deliver(n);
                 n.delivered(clock.instant());

@@ -65,10 +65,30 @@ public class Notification {
             Instant createdAt) {
         this.portfolio = Objects.requireNonNull(portfolio, "portfolio");
         this.type = Objects.requireNonNull(type, "type");
-        this.dedupKey = clip(Objects.requireNonNull(dedupKey, "dedupKey"), 120);
+        this.dedupKey = key(Objects.requireNonNull(dedupKey, "dedupKey"));
         this.title = clip(Objects.requireNonNull(title, "title"), 160);
         this.body = clip(Objects.requireNonNull(body, "body"), 1000);
         this.createdAt = Objects.requireNonNull(createdAt, "createdAt");
+    }
+
+    static final int MAX_KEY = 120;
+
+    /**
+     * The stored form of a dedup key. A key longer than the column keeps its first 100 characters and a
+     * hash of the whole key, so the same key always maps to the same stored key and two long keys that
+     * share a prefix stay distinct. Lookups use this too.
+     */
+    static String key(String dedupKey) {
+        if (dedupKey.length() <= MAX_KEY) {
+            return dedupKey;
+        }
+        try {
+            byte[] digest = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(dedupKey.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            return dedupKey.substring(0, 100) + "#" + java.util.HexFormat.of().formatHex(digest, 0, 9);
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     void delivered(Instant at) {

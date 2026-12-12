@@ -2,9 +2,13 @@ package com.aioptionstrading.reporting;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.aioptionstrading.broker.Broker;
+import com.aioptionstrading.broker.BrokerAccount;
 import com.aioptionstrading.broker.BrokerFill;
 import com.aioptionstrading.broker.BrokerOrder;
 import com.aioptionstrading.broker.BrokerOrderRequest;
+import com.aioptionstrading.broker.BrokerPosition;
+import com.aioptionstrading.broker.OptionsLevel;
 import com.aioptionstrading.common.MarketTime;
 import com.aioptionstrading.decision.EvidenceType;
 import com.aioptionstrading.market.OccSymbol;
@@ -26,6 +30,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 
 class PortfolioViewsTest {
 
@@ -70,6 +75,33 @@ class PortfolioViewsTest {
                 ledger, null, NOW);
         assertThat(setAside.proposals()).singleElement().asString().startsWith("Proposal: withdraw $271.65");
         assertThat(setAside.objective()).isNull();
+    }
+
+    @Test
+    void marksUseEachPositionsMultiplierAndShortsAddNoResidualRisk() {
+        Broker stub = Mockito.mock(Broker.class);
+        Mockito.when(stub.account()).thenReturn(new BrokerAccount("a", "n", "USD", "ACTIVE", new BigDecimal("5000"),
+                new BigDecimal("5000"), new BigDecimal("5000"), new BigDecimal("5000"), new BigDecimal("5000"),
+                OptionsLevel.LONG, OptionsLevel.LONG, true, NOW));
+        OccSymbol adjusted = new OccSymbol("SPY1", LocalDate.of(2027, 1, 15), OptionRight.CALL,
+                new BigDecimal("600"));
+        Mockito.when(stub.positions()).thenReturn(List.of(
+                new BrokerPosition("SPY", null, 10, 1, new BigDecimal("590"), new BigDecimal("6000"),
+                        new BigDecimal("5900")),
+                new BrokerPosition(adjusted.compact(), adjusted, 2, 50, new BigDecimal("1.00"),
+                        new BigDecimal("150"), new BigDecimal("100")),
+                new BrokerPosition(SPY.compact(), SPY, -1, 100, new BigDecimal("1.00"), new BigDecimal("-120"),
+                        new BigDecimal("-100"))));
+        Mockito.when(stub.openOrders()).thenReturn(List.of());
+
+        PortfolioView view = PortfolioViews.build(PaperPortfolioConfig.small(), stub, ledger, null, NOW);
+
+        assertThat(view.positions()).extracting(PortfolioView.PositionLine::mark)
+                .usingElementComparator(BigDecimal::compareTo)
+                .containsExactly(new BigDecimal("600"), new BigDecimal("1.50"), new BigDecimal("1.20"));
+        assertThat(view.positions().get(2).residualRisk()).isEqualByComparingTo("0");
+        assertThat(view.positions().stream().map(PortfolioView.PositionLine::residualRisk)
+                .reduce(BigDecimal.ZERO, BigDecimal::add)).isEqualByComparingTo("6000"); // 5900 + 100, short adds 0
     }
 
     private void trade(String id, LegSide side, PositionEffect effect, String limit, int qty) {
