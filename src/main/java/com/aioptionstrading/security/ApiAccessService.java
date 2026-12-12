@@ -97,21 +97,28 @@ public class ApiAccessService {
     }
 
     /**
-     * Creates the first admin from the configured hash. Not one transaction on purpose: the
-     * repository commits the insert, so when several instances start on a fresh database the one
-     * that loses the race sees a constraint failure here and carries on.
+     * Creates an admin from the configured hash when no principal has it yet: the first admin on a
+     * fresh database, or a recovery admin after the operator lost every admin token and set a new
+     * hash. Only someone who can change the app's configuration can do that. A hash already on
+     * file, revoked or not, creates nothing. Not one transaction on purpose: the repository commits
+     * the insert, so when several instances start at once the one that loses the race sees a
+     * constraint failure here and carries on.
      */
     @EventListener(ApplicationReadyEvent.class)
     public void bootstrap() {
         String hash = properties.bootstrapAdminTokenSha256();
-        if (hash == null || principals.existsByRoleAndRevokedAtIsNull(ApiRole.ADMIN)
-                || principals.findByTokenSha256(hash).isPresent()) {
+        if (hash == null || principals.findByTokenSha256(hash).isPresent()) {
             return;
         }
+        boolean recovery = principals.existsByRoleAndRevokedAtIsNull(ApiRole.ADMIN);
         String name = principals.existsByName("bootstrap-admin") ? "bootstrap-admin-" + clock.millis() : "bootstrap-admin";
         try {
             principals.save(new ApiPrincipal(name, hash, ApiRole.ADMIN, Set.of(), clock.instant()));
-            log.info("Created the bootstrap admin {} from the configured token hash", name);
+            if (recovery) {
+                log.warn("Created the recovery admin {} from a new configured token hash; revoke admins whose tokens are lost", name);
+            } else {
+                log.info("Created the bootstrap admin {} from the configured token hash", name);
+            }
         } catch (DataIntegrityViolationException e) {
             if (principals.findByTokenSha256(hash).isEmpty()) {
                 throw e;

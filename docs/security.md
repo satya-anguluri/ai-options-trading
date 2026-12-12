@@ -34,13 +34,18 @@ that issues it, and never logged.
    `{"token_sha256": "<hash>"}` in a Secrets Manager secret you create yourself and set
    `api_bootstrap_secret_arn`; the task definition injects it.
 
-At startup, when no active admin exists, the app creates `bootstrap-admin` from the hash. Use it to
-issue named principals, then revoke it if you like. The app refuses to revoke the last active
-admin, so issue a second admin first.
+At startup, when no principal has the configured hash yet, the app creates `bootstrap-admin` from
+it. Use it to issue named principals, then revoke it if you like. The app refuses to revoke the
+last active admin, so issue a second admin first.
 
-A revoked hash stays revoked: restarting with the same hash does not bring it back. If every admin
-is ever lost, recover by making a fresh token as above, setting its new hash as
-`SECURITY_BOOTSTRAP_ADMIN_TOKEN_SHA256` and restarting.
+A hash already on file creates nothing: restarting with the same hash does not add an admin, and a
+revoked hash stays revoked.
+
+**Lost every admin token?** Make a fresh token as above, put its hash in the secret (or
+`SECURITY_BOOTSTRAP_ADMIN_TOKEN_SHA256`) and restart. The app sees a hash it doesn't know and adds a
+recovery admin, `bootstrap-admin-<timestamp>`, logging a warning. Then revoke the admins whose
+tokens are lost. Anyone who can change the app's configuration can do this, which is why the hash
+lives in a secret only you can write.
 
 ## Other protections
 
