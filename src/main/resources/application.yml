@@ -122,3 +122,10 @@ governance:
 intelligence:
   pool-size: ${INTELLIGENCE_POOL_SIZE:40}
   schedule-enabled: ${INTELLIGENCE_SCHEDULE_ENABLED:false}
+
+# Paper trading inside the application (INT-012). Off unless PAPER_TRADING_ENABLED=true; it needs
+# Unusual Whales and TRADING_MODE=PAPER, and never reaches a broker. See docs/paper-trading.md.
+paper-trading:
+  enabled: ${PAPER_TRADING_ENABLED:false}
+  cron: ${PAPER_TRADING_CRON:0 */5 9-16 * * MON-FRI}
+  risk-per-position: ${PAPER_RISK_PER_POSITION:0.02}

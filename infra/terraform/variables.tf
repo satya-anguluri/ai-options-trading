@@ -145,6 +145,29 @@ variable "option_omega_secret_arn" {
   default     = null
 }
 
+variable "unusual_whales_secret_arn" {
+  description = "Optional Secrets Manager ARN holding JSON {\"token\":...}: the Unusual Whales API token. Created outside Terraform. Setting it turns on Unusual Whales data and the weekday market intelligence reports."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.unusual_whales_secret_arn == null || can(regex("^arn:aws:secretsmanager:", var.unusual_whales_secret_arn))
+    error_message = "unusual_whales_secret_arn must be a full Secrets Manager ARN, or left out."
+  }
+}
+
+variable "intelligence_pool_size" {
+  description = "The most tickers each market intelligence report prices, which bounds Unusual Whales requests."
+  type        = number
+  default     = 20
+}
+
+variable "paper_trading_enabled" {
+  description = "Run the $5,000 and $15,000 paper portfolios inside the app on a simulated paper broker. Needs unusual_whales_secret_arn and desired_count = 1. Never reaches a broker."
+  type        = bool
+  default     = false
+}
+
 variable "alarm_email" {
   description = "Optional email address subscribed to alarm notifications."
   type        = string

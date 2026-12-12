@@ -213,4 +213,21 @@ class PaperSafetyAndRestartTest {
         assertThat(restarted.engine.ledger().entries()).filteredOn(e -> e.kind() == LedgerEntry.Kind.SELL).hasSize(1);
         assertThat(restarted.engine.ledger().summary().closedTrades()).hasSize(1);
     }
+
+    @Test
+    void aFillFromTheLastTickSurvivesARestartBeforeTheNextOne() {
+        h.quote(SPY_CALL, "0.75", "0.80");
+        h.ideas.add(Candidate.single("spy-1", SPY_CALL, "flow"));
+        h.run(); // sends and fills the entry; nothing runs after it
+        BigDecimal cash = h.broker.account().cash();
+        assertThat(h.engine.ledger().entries()).filteredOn(e -> e.kind() == LedgerEntry.Kind.BUY).isNotEmpty();
+
+        PaperHarness restarted = new PaperHarness(h.portfolio, FillModel.defaults(), h.store);
+        restarted.clock.set(h.clock.instant().plus(Duration.ofMinutes(5)));
+        restarted.broker.restore(restarted.engine.ledger());
+        assertThat(restarted.broker.account().cash()).isEqualByComparingTo(cash);
+        assertThat(restarted.held(SPY_CALL)).isEqualTo(6);
+        TickReport next = restarted.run();
+        assertThat(next.notes()).noneMatch(n -> n.contains("ledger shows") || n.contains("unknown outcome"));
+    }
 }

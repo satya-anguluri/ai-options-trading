@@ -248,6 +248,9 @@ public class PaperTradingEngine {
                 enterPositions(account, positions, exited, market, state, now, actions, notes);
                 status = actions.isEmpty() ? TickReport.Status.NO_TRADE : TickReport.Status.TRADED;
             }
+            // An order sent this tick may have filled already. Recording it now means a restart before
+            // the next tick still finds the fill in the ledger.
+            collect(now);
         } catch (BrokerException e) {
             notes.add("The broker failed partway through the tick: " + e.getMessage());
             status = TickReport.Status.OUTAGE;

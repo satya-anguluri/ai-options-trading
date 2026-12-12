@@ -111,10 +111,54 @@ fills, the kill switch (exits only) and recovery (half size), research outside t
 unexplained position blocking entries, a restart, expiration, the two portfolios side by side,
 reinvestment, operating costs and the promotion report.
 
-## Not wired yet
+## Running inside the application
 
-This branch is stacked on INT-004 (the broker API), which branched before the market intelligence
-(INT-005) and Strategy Arena (INT-007) work. Once those are merged, two small adapters remain: a
-`CandidateSource` over the intelligence report or an Arena variant, and a `QuoteSource` over Unusual
-Whales quotes. Until then the engine runs on `FixtureQuoteSource` and test candidates, and no
-scheduler starts it.
+`PAPER_TRADING_ENABLED=true` runs both portfolios in the application (`com.aioptionstrading.paper.app`).
+It needs Unusual Whales (`UW_ENABLED=true` and `UW_API_TOKEN`) and refuses to start unless
+`TRADING_MODE` is `PAPER`. In AWS, set `paper_trading_enabled` and `unusual_whales_secret_arn` in
+Terraform.
+
+- **Broker.** Each portfolio has its own `SimulatedPaperBroker`, rebuilt from its ledger at startup,
+  so nothing is sent to Alpaca or any other brokerage and no brokerage keys are needed.
+- **Accounts.** Each portfolio gets its own paper account, `paper-p5k` and `paper-p15k`, opened the
+  first time and linked in `paper_portfolio_accounts`. Later starts use only the linked account, never
+  another account with the same name. Every order's risk check is recorded against it, and its kill switch
+  (`/api/v1/accounts/{id}/risk/kill-switch/halt`) stops that portfolio's entries.
+- **Prices.** `UnusualWhalesQuoteSource` reads each contract's expiry chain, shared for a minute
+  across contracts. The provider's bid and ask carry no time of their own, so a contract is quoted
+  only if it has traded that day; one that hasn't never fills. The underlying's live price counts only
+  when its last trade was in the regular session within 15 minutes. Any other moment, including an
+  expiration settled five minutes after the close, uses that day's regular-session close and waits
+  until the provider publishes it. On an Unusual Whales plan whose data is delayed, nothing is quoted,
+  so nothing trades.
+- **Restarts.** Fills are recorded in the ledger at the end of the tick that made them, so a restart
+  right after a trade rebuilds the position. A deploy stops the old task before starting the new one
+  when paper trading is on, so two tasks never trade the same portfolio at once.
+- **Ideas.** `StrategyCandidateSource` takes the executable tickers from today's latest intraday
+  market intelligence report (or the pre-market plan), at most five, and turns the Unusual Whales
+  read of direction into a single long option: a call on a bullish read, a put on a bearish one,
+  nothing on a neutral or unclear read. The contract is the strategy generator's pick for that type
+  in its preferred expiry; when that costs more than one position may, it steps to the strike in the
+  same expiry with the most delta that fits, down to 0.20. A contract that fails liquidity, a stale
+  price or no IV is no idea. With no report for today there are no ideas, and the engine reports a
+  no-trade.
+- **Why not the ranker's modeled value.** With the zero-drift outlook the Whales read gives, every
+  long call models below its cost and a long put models above it only because the drift sits below
+  the risk-free rate. Gating on it would buy puts and never calls for a reason unrelated to the
+  signal, so it is left out; the paper record is what tests whether the direction read earns money.
+- **Calendar.** `NyseHolidays` gives the exchange's regular holidays and 1 p.m. early closes.
+  One-off closures go in `paper-trading.extra-holidays`.
+- **Schedule.** Every five minutes from 9 a.m. to 4:55 p.m. New York time on weekdays
+  (`PAPER_TRADING_CRON`). Runs never overlap, and repeating one never sends an order twice.
+- **Sizing.** `PAPER_RISK_PER_POSITION` (default 0.02) is the share of a portfolio one position may
+  cost, the same 2% the Capital Guardian allows a position to lose. On $5,000 that is $100 a
+  position, so many 60 to 120 day contracts are out of reach and the run says so.
+
+Admin endpoints:
+
+| Call | What it does |
+| --- | --- |
+| `GET /api/v1/admin/paper-trading` | each portfolio's record (equity, trades, wins, losses, costs, drawdown), kill switch and last 30 runs, and the latest look at each ticker |
+| `POST /api/v1/admin/paper-trading/run` | runs both portfolios once now |
+
+Both answer 409 while paper trading is off.

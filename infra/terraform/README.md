@@ -100,6 +100,16 @@ describes. Keep the key: changing it means signing in again. A sign-in in progre
 one task's memory, so Option Omega needs `desired_count = 1`, and signing in during a deployment
 (while two tasks run) may need a second try.
 
+### Unusual Whales and paper trading
+
+Create a secret holding `{"token": "<your Unusual Whales API token>"}` and set
+`unusual_whales_secret_arn`. The task then starts with Unusual Whales on and runs the weekday market
+intelligence reports, each pricing at most `intelligence_pool_size` tickers. Setting
+`paper_trading_enabled = true` as well runs the $5,000 and $15,000 paper portfolios inside the app
+every five minutes in the session, on a simulated paper broker; see `docs/paper-trading.md`. Both
+portfolios live in one task, so paper trading needs `desired_count = 1`. Adding the secret changes
+the list of secrets, so apply it from your machine.
+
 ## Backups, restore and rollback
 
 * **Application rollback:** a deployment whose tasks never pass the readiness check is rolled back

@@ -19,6 +19,15 @@ container_image       = "123456789012.dkr.ecr.us-east-1.amazonaws.com/ai-options
 # The secret holds {"token_key": "<openssl rand -base64 32>"}; see docs/option-omega.md.
 # option_omega_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:aot-paper-dev/option-omega-AbCdEf"
 
+# Optional: Unusual Whales data and the weekday market intelligence reports. The secret holds
+# {"token": "<your Unusual Whales API token>"}; see docs/unusual-whales.md.
+# unusual_whales_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:aot-paper-dev/unusual-whales-AbCdEf"
+# intelligence_pool_size    = 20
+
+# Optional: run the $5,000 and $15,000 paper portfolios inside the app (needs the Unusual Whales
+# secret and desired_count = 1). It uses a simulated paper broker and never reaches a brokerage.
+# paper_trading_enabled = true
+
 # Optional: let GitHub Actions deploy this stack (see README). Use your backend config's names.
 # github_repository      = "satya-anguluri/ai-options-trading"
 # terraform_state_bucket = "your-terraform-state-bucket"

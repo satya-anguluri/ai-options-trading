@@ -118,7 +118,7 @@ assume any plan):
   exposure endpoint needs API Basic or above.
 - **Streamed fields.** The channel readers follow the documentation's channel pages and the
   provider's published sample output. Check them against a live stream, which needs API Advanced.
-- **AWS.** The token is not yet wired into the ECS task's secrets.
+- **AWS.** Set `unusual_whales_secret_arn` in Terraform to a secret holding `{"token": ...}`; the task reads it as `UW_API_TOKEN`. See `infra/terraform/README.md`.
 - **Measured benefit.** The trial below shows how Unusual Whales changes each pick. Measuring
   whether that made money needs the outcomes that paper trading (INT-012) will record.
 
