@@ -158,6 +158,11 @@ resource "aws_ecs_service" "app" {
   launch_type                       = "FARGATE"
   health_check_grace_period_seconds = 120
 
+  # Paper trading keeps its simulated broker in the task's memory, so a deploy stops the old task
+  # before starting the new one. Otherwise both would trade the same ledger for a while.
+  deployment_minimum_healthy_percent = var.paper_trading_enabled ? 0 : 100
+  deployment_maximum_percent         = var.paper_trading_enabled ? 100 : 200
+
   # Roll back automatically when a new task definition never becomes healthy.
   deployment_circuit_breaker {
     enable   = true

@@ -38,16 +38,20 @@ class UnusualWhalesQuoteSourceTest {
     private final UnusualWhalesMarketData data = mock(UnusualWhalesMarketData.class);
     private final Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
     private final UnusualWhalesQuoteSource quotes = new UnusualWhalesQuoteSource(data, Duration.ofMinutes(1),
-            Duration.ofMinutes(15), clock);
+            Duration.ofMinutes(15), NyseHolidays.calendar(2026, 2027, java.util.Set.of()), clock);
 
     private static DataProvenance at(Instant t) {
         return new DataProvenance("unusual-whales", "test", t, NOW);
     }
 
     private static OptionContractSnapshot contract(OccSymbol s, String bid, String ask) {
+        return contract(s, bid, ask, NOW.minusSeconds(30));
+    }
+
+    private static OptionContractSnapshot contract(OccSymbol s, String bid, String ask, Instant lastTrade) {
         return new OptionContractSnapshot(s, bid == null ? null : new BigDecimal(bid),
                 ask == null ? null : new BigDecimal(ask), null, null, null, null, null, null, null, null, null,
-                null, null, null, null, at(NOW.minusSeconds(30)), null);
+                null, null, null, null, lastTrade == null ? null : at(lastTrade), null);
     }
 
     @Test
@@ -92,5 +96,42 @@ class UnusualWhalesQuoteSourceTest {
         assertThat(quotes.underlying("SPY", Instant.parse("2026-12-11T21:00:00Z"))).contains(new BigDecimal("598.40"));
         verify(data, times(1)).quote("SPY");
         verify(data, never()).regularSessionClose("SPY", LocalDate.of(2026, 12, 14));
+    }
+
+    @Test
+    void aContractThatHasNotTradedTodayHasNoQuoteEvenFromAFreshChain() {
+        when(data.optionChain("SPY", EXPIRY, 2)).thenReturn(new UnusualWhalesMarketData.OptionChain("SPY",
+                List.of(contract(CALL, "4.10", "4.20", Instant.parse("2026-12-11T20:59:00Z")),
+                        contract(PUT, "3.00", "3.10", null)), true, 0));
+        assertThat(quotes.option(CALL, NOW)).isEmpty();
+        assertThat(quotes.option(PUT, NOW)).isEmpty();
+    }
+
+    @Test
+    void aLatestPriceFromOutsideTheSessionOrTooOldIsNoPrice() {
+        when(data.quote("SPY")).thenReturn(new UnderlyingQuote("SPY", new BigDecimal("601.25"), null, null, null,
+                null, null, "postmarket", at(Instant.parse("2026-12-11T21:30:00Z"))));
+        assertThat(quotes.underlying("SPY", NOW)).isEmpty();
+        when(data.quote("SPY")).thenReturn(new UnderlyingQuote("SPY", new BigDecimal("601.25"), null, null, null,
+                null, null, "regular", at(NOW.minus(Duration.ofMinutes(20)))));
+        assertThat(quotes.underlying("SPY", NOW)).isEmpty();
+    }
+
+    @Test
+    void anExpirationSettledMinutesAfterTheCloseUsesTheCloseAndWaitsForIt() {
+        Instant close = Instant.parse("2026-12-14T21:00:00Z");
+        UnusualWhalesQuoteSource afterClose = new UnusualWhalesQuoteSource(data, Duration.ofMinutes(1),
+                Duration.ofMinutes(15), NyseHolidays.calendar(2026, 2027, java.util.Set.of()),
+                Clock.fixed(close.plus(Duration.ofMinutes(5)), ZoneOffset.UTC));
+        when(data.quote("SPY")).thenReturn(new UnderlyingQuote("SPY", new BigDecimal("600.20"), null, null, null,
+                null, null, "postmarket", at(close.plus(Duration.ofMinutes(4)))));
+        when(data.regularSessionClose("SPY", LocalDate.of(2026, 12, 14))).thenReturn(null);
+
+        assertThat(afterClose.underlying("SPY", close)).isEmpty();
+
+        when(data.regularSessionClose("SPY", LocalDate.of(2026, 12, 14))).thenReturn(
+                new SessionClose("SPY", LocalDate.of(2026, 12, 14), new BigDecimal("599.95"), at(close)));
+        assertThat(afterClose.underlying("SPY", close)).contains(new BigDecimal("599.95"));
+        verify(data, never()).quote("SPY");
     }
 }

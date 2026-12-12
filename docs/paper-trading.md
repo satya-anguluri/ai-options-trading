@@ -121,11 +121,19 @@ Terraform.
 - **Broker.** Each portfolio has its own `SimulatedPaperBroker`, rebuilt from its ledger at startup,
   so nothing is sent to Alpaca or any other brokerage and no brokerage keys are needed.
 - **Accounts.** Each portfolio gets its own paper account, `paper-p5k` and `paper-p15k`, opened the
-  first time. Every order's risk check is recorded against it, and its kill switch
+  first time and linked in `paper_portfolio_accounts`. Later starts use only the linked account, never
+  another account with the same name. Every order's risk check is recorded against it, and its kill switch
   (`/api/v1/accounts/{id}/risk/kill-switch/halt`) stops that portfolio's entries.
 - **Prices.** `UnusualWhalesQuoteSource` reads each contract's expiry chain, shared for a minute
-  across contracts. An underlying's price for a past moment is that day's regular-session close, so
-  an expiration settled the next morning uses the expiration close.
+  across contracts. The provider's bid and ask carry no time of their own, so a contract is quoted
+  only if it has traded that day; one that hasn't never fills. The underlying's live price counts only
+  when its last trade was in the regular session within 15 minutes. Any other moment, including an
+  expiration settled five minutes after the close, uses that day's regular-session close and waits
+  until the provider publishes it. On an Unusual Whales plan whose data is delayed, nothing is quoted,
+  so nothing trades.
+- **Restarts.** Fills are recorded in the ledger at the end of the tick that made them, so a restart
+  right after a trade rebuilds the position. A deploy stops the old task before starting the new one
+  when paper trading is on, so two tasks never trade the same portfolio at once.
 - **Ideas.** `StrategyCandidateSource` takes the executable tickers from today's latest intraday
   market intelligence report (or the pre-market plan), at most five, and turns the Unusual Whales
   read of direction into a single long option: a call on a bullish read, a put on a bearish one,

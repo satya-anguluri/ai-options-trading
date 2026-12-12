@@ -115,4 +115,13 @@ class StrategyCandidateSourceTest {
         s.candidates(portfolio("0.20"), NOW.plus(Duration.ofMinutes(31)));
         verify(inputs, times(2)).load(eq("XYZ"), anyInt(), any());
     }
+
+    @Test
+    void aCachedReadWhosePriceHasAgedPastFifteenMinutesIsReadAgain() {
+        read(MarketRegime.Direction.BULLISH, true);
+        StrategyCandidateSource s = source(List.of("XYZ"));
+        s.candidates(portfolio("0.20"), NOW);
+        s.candidates(portfolio("0.20"), NOW.plus(Duration.ofMinutes(16)));
+        verify(inputs, times(2)).load(eq("XYZ"), anyInt(), any());
+    }
 }

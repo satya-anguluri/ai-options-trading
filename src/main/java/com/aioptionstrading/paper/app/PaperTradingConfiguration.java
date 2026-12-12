@@ -1,8 +1,6 @@
 package com.aioptionstrading.paper.app;
 
-import com.aioptionstrading.account.Account;
 import com.aioptionstrading.account.AccountOwnerType;
-import com.aioptionstrading.account.AccountRepository;
 import com.aioptionstrading.account.AccountService;
 import com.aioptionstrading.account.TradingMode;
 import com.aioptionstrading.broker.OrderSubmission;
@@ -27,6 +25,7 @@ import com.aioptionstrading.paper.SimulatedPaperBroker;
 import com.aioptionstrading.risk.KillSwitchService;
 import com.aioptionstrading.risk.RiskCheckService;
 import com.aioptionstrading.strategy.evaluation.StrategyRegistry;
+import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDate;
@@ -41,6 +40,7 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.annotation.Scheduled;
 
@@ -63,7 +63,7 @@ public class PaperTradingConfiguration {
     @Bean
     PaperTradingService paperTradingService(PaperTradingProperties properties, TradingEnvironmentGuard guard,
             ObjectProvider<UnusualWhalesMarketData> marketData, ObjectProvider<UnusualWhalesStrategyInputs> inputs,
-            ObjectProvider<IntelligenceService> intelligence, AccountRepository accounts, AccountService accountService,
+            ObjectProvider<IntelligenceService> intelligence, JdbcTemplate jdbc, AccountService accountService,
             RiskCheckService riskChecks, KillSwitchService killSwitch, JpaLedgerStore store, Clock clock) {
         if (guard.runtimeMode() != TradingMode.PAPER) {
             throw new IllegalStateException("Paper trading runs only when TRADING_MODE is PAPER");
@@ -80,7 +80,7 @@ public class PaperTradingConfiguration {
                 new HashSet<>(properties.extraHolidays()));
         FillModel fills = FillModel.defaults();
         UnusualWhalesQuoteSource quotes = new UnusualWhalesQuoteSource(data, properties.chainTtl(),
-                Duration.ofMinutes(15), clock);
+                Duration.ofMinutes(15), calendar, clock);
         StrategyCandidateSource ideas = new StrategyCandidateSource(executableTickers(reports, clock), strategyInputs,
                 StrategyRegistry.defaults(), new StrategyCandidateSource.Settings(properties.maxTickers(),
                         properties.ideaRefresh(), 2, Duration.ofHours(24), properties.minAbsDelta(),
@@ -94,7 +94,7 @@ public class PaperTradingConfiguration {
                     .withReinvest(properties.reinvest()).withVariant("whales-ranked-long-options");
             portfolio = new PaperPortfolioConfig(portfolio.id(), portfolio.startingCash(), portfolio.reinvest(),
                     portfolio.riskPerPosition(), properties.monthlyOperatingCost(), portfolio.strategyVariant());
-            long accountId = account(accounts, accountService, portfolio.id());
+            long accountId = account(jdbc, accountService, clock, portfolio.id());
             PerformanceLedger ledger = new PerformanceLedger(portfolio.id(), portfolio.startingCash(), store);
             SimulatedPaperBroker broker = new SimulatedPaperBroker("paper-sim-" + portfolio.id(),
                     portfolio.startingCash(), quotes, calendar, fills, clock);
@@ -125,13 +125,22 @@ public class PaperTradingConfiguration {
         };
     }
 
-    /** The portfolio's own paper account, opened the first time. */
-    static long account(AccountRepository accounts, AccountService accountService, String portfolio) {
-        String name = ACCOUNT_PREFIX + portfolio;
-        return accounts.findFirstByNameAndTradingModeOrderByIdAsc(name, TradingMode.PAPER)
-                .map(Account::getId)
-                .orElseGet(() -> accountService.open(name, AccountOwnerType.INDIVIDUAL, TradingMode.PAPER,
-                        Currency.getInstance("USD")).getId());
+    /**
+     * The portfolio's own paper account. The first start opens a new one and records the link; later
+     * starts use only that recorded account, never another account that happens to share its name, so
+     * nobody who operates some other account gets control of this portfolio's kill switch.
+     */
+    static long account(JdbcTemplate jdbc, AccountService accountService, Clock clock, String portfolio) {
+        List<Long> linked = jdbc.queryForList(
+                "SELECT account_id FROM paper_portfolio_accounts WHERE portfolio_id = ?", Long.class, portfolio);
+        if (!linked.isEmpty()) {
+            return linked.get(0);
+        }
+        long id = accountService.open(ACCOUNT_PREFIX + portfolio, AccountOwnerType.INDIVIDUAL, TradingMode.PAPER,
+                Currency.getInstance("USD")).getId();
+        jdbc.update("INSERT INTO paper_portfolio_accounts (portfolio_id, account_id, created_at) VALUES (?, ?, ?)",
+                portfolio, id, Timestamp.from(clock.instant()));
+        return id;
     }
 
     /** Runs the paper job on the configured schedule, New York time. */

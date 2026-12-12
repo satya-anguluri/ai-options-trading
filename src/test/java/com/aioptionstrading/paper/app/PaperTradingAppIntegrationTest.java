@@ -9,16 +9,22 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.aioptionstrading.TestAuth;
+import com.aioptionstrading.account.Account;
+import com.aioptionstrading.account.AccountOwnerType;
 import com.aioptionstrading.account.AccountRepository;
+import com.aioptionstrading.account.AccountService;
 import com.aioptionstrading.account.TradingMode;
 import com.aioptionstrading.intelligence.IntelligenceService;
 import com.aioptionstrading.marketdata.unusualwhales.UnusualWhalesMarketData;
 import com.aioptionstrading.marketdata.unusualwhales.UnusualWhalesStrategyInputs;
+import java.time.Clock;
+import java.util.Currency;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
@@ -49,12 +55,25 @@ class PaperTradingAppIntegrationTest {
     @Autowired
     AccountRepository accounts;
 
+    @Autowired
+    AccountService accountService;
+
+    @Autowired
+    JdbcTemplate jdbc;
+
+    private Account linked(String portfolio) {
+        Long id = jdbc.queryForObject("SELECT account_id FROM paper_portfolio_accounts WHERE portfolio_id = ?",
+                Long.class, portfolio);
+        return accounts.findById(id).orElseThrow();
+    }
+
     @Test
     void bothPortfoliosRunOnTheirOwnPaperAccountsAndOnlyAdminsSeeThem() throws Exception {
         when(intelligence.latest(any(), any())).thenReturn(Optional.empty());
 
-        assertThat(accounts.findFirstByNameAndTradingModeOrderByIdAsc("paper-p5k", TradingMode.PAPER)).isPresent();
-        assertThat(accounts.findFirstByNameAndTradingModeOrderByIdAsc("paper-p15k", TradingMode.PAPER)).isPresent();
+        assertThat(linked("p5k").getName()).isEqualTo("paper-p5k");
+        assertThat(linked("p5k").getTradingMode()).isEqualTo(TradingMode.PAPER);
+        assertThat(linked("p15k").getName()).isEqualTo("paper-p15k");
 
         mvc.perform(get("/api/v1/admin/paper-trading")).andExpect(status().isUnauthorized());
         mvc.perform(post("/api/v1/admin/paper-trading/run").with(TestAuth.admin()))
@@ -68,5 +87,16 @@ class PaperTradingAppIntegrationTest {
                 .andExpect(jsonPath("$.portfolios[1].portfolio").value("p15k"))
                 .andExpect(jsonPath("$.portfolios[0].recentRuns.length()").value(1))
                 .andExpect(jsonPath("$.lastRun").exists());
+    }
+
+    @Test
+    void aPortfolioNeverAttachesToAnAccountThatOnlySharesItsName() {
+        Account lookalike = accountService.open("paper-zz", AccountOwnerType.INDIVIDUAL, TradingMode.PAPER,
+                Currency.getInstance("USD"));
+        Clock clock = Clock.systemUTC();
+
+        long first = PaperTradingConfiguration.account(jdbc, accountService, clock, "zz");
+        assertThat(first).isNotEqualTo(lookalike.getId());
+        assertThat(PaperTradingConfiguration.account(jdbc, accountService, clock, "zz")).isEqualTo(first);
     }
 }

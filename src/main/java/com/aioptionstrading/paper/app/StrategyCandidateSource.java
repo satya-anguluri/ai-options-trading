@@ -2,6 +2,7 @@ package com.aioptionstrading.paper.app;
 
 import com.aioptionstrading.common.MarketTime;
 import com.aioptionstrading.market.OptionRight;
+import com.aioptionstrading.marketdata.unusualwhales.InputFreshness;
 import com.aioptionstrading.marketdata.unusualwhales.UnusualWhalesStrategyInputs;
 import com.aioptionstrading.paper.Candidate;
 import com.aioptionstrading.paper.CandidateSource;
@@ -197,12 +198,21 @@ public class StrategyCandidateSource implements CandidateSource {
 
     private synchronized UnusualWhalesStrategyInputs.Inputs load(String ticker, Instant now) {
         Loaded l = loaded.get(ticker);
-        if (l != null && l.at().plus(settings.refresh()).isAfter(now)) {
+        if (l != null && l.at().plus(settings.refresh()).isAfter(now) && priceStillFresh(l.inputs(), now)) {
             return l.inputs();
         }
         UnusualWhalesStrategyInputs.Inputs fresh = inputs.load(ticker, settings.maxChainPages(), settings.flowLookback());
         loaded.put(ticker, new Loaded(now, fresh));
         return fresh;
+    }
+
+    /**
+     * A cached read is reused only while its price is still within the strategy inputs' freshness
+     * limit. The verdict stored with the read was made when it was loaded, and the price keeps aging.
+     */
+    private static boolean priceStillFresh(UnusualWhalesStrategyInputs.Inputs inputs, Instant now) {
+        return inputs.fresh() && inputs.price() != null
+                && !inputs.price().isStaleAt(now, InputFreshness.defaults().maxPriceAge());
     }
 
     private Optional<Candidate> none(String ticker, Instant now, String why) {
