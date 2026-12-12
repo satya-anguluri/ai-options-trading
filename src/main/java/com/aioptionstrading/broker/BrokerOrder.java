@@ -15,6 +15,10 @@ import java.util.Objects;
  * @param replacedBy   the broker id of the order that replaced this one, if any
  * @param legs         the leg orders of a multi-leg order, each with its own broker id; empty for
  *                     a single-leg order
+ * @param side         for a single-leg order, {@code buy} or {@code sell} as the broker reports it;
+ *                     {@code null} when not known or for a multi-leg order
+ * @param positionIntent for a single-leg order, the broker's position intent such as
+ *                     {@code sell_to_open}; {@code null} when not known or for a multi-leg order
  */
 public record BrokerOrder(
         String brokerOrderId,
@@ -30,7 +34,17 @@ public record BrokerOrder(
         String replacedBy,
         Instant submittedAt,
         Instant updatedAt,
-        List<LegOrder> legs) {
+        List<LegOrder> legs,
+        String side,
+        String positionIntent) {
+
+    /** An order whose side and position intent are not known, or that has several legs. */
+    public BrokerOrder(String brokerOrderId, String clientOrderId, String symbol, String brokerStatus,
+            OrderStatus status, int quantity, int filledQuantity, BigDecimal filledAvgPrice, BigDecimal limitPrice,
+            String replaces, String replacedBy, Instant submittedAt, Instant updatedAt, List<LegOrder> legs) {
+        this(brokerOrderId, clientOrderId, symbol, brokerStatus, status, quantity, filledQuantity, filledAvgPrice,
+                limitPrice, replaces, replacedBy, submittedAt, updatedAt, legs, null, null);
+    }
 
     public BrokerOrder {
         Objects.requireNonNull(brokerOrderId, "brokerOrderId");

@@ -13,6 +13,10 @@ public interface QuoteSource {
 
     Optional<PaperQuote> option(OccSymbol contract, Instant at);
 
-    /** The underlying's last price, used to settle contracts at expiration. */
+    /**
+     * The underlying's price as of {@code at}, used to settle contracts at expiration. Implementations
+     * must honour {@code at}: settlement asks for the price at the expiration close even when it runs
+     * later, so later moves cannot change an expired contract's payoff.
+     */
     Optional<BigDecimal> underlying(String root, Instant at);
 }

@@ -27,8 +27,8 @@ import org.slf4j.LoggerFactory;
  *   <li>Sends the key id and secret in Alpaca's {@code APCA-API-KEY-ID} and
  *       {@code APCA-API-SECRET-KEY} headers. Neither is ever logged or put in a message.</li>
  *   <li>Paces itself under the per-minute request limit.</li>
- *   <li>Retries reads and cancels on network errors, 429 and 5xx with backoff, honouring
- *       {@code Retry-After}.</li>
+ *   <li>Retries reads and cancels on network errors, 429 and 5xx with backoff capped at
+ *       {@code maxBackoff}; a longer {@code Retry-After} from the broker is still waited out.</li>
  *   <li>Never retries an order submission or replacement after it may have reached the broker. A
  *       network error, timeout or 5xx there throws {@link BrokerException.OutcomeUnknown}, so the
  *       caller looks the order up instead. A 429 means the broker turned the request away before
@@ -180,12 +180,14 @@ class AlpacaClient {
 
     private void backoff(String what, int attempt, String retryAfter, String why) {
         Duration delay = properties.initialBackoff().multipliedBy(1L << Math.min(attempt, 20));
+        if (delay.compareTo(properties.maxBackoff()) > 0) {
+            delay = properties.maxBackoff();
+        }
+        // The cap bounds our own backoff only; the broker's Retry-After stays a minimum, or the
+        // retry would arrive while the account is still rate limited.
         Duration hinted = retryAfterSeconds(retryAfter);
         if (hinted != null && hinted.compareTo(delay) > 0) {
             delay = hinted;
-        }
-        if (delay.compareTo(properties.maxBackoff()) > 0) {
-            delay = properties.maxBackoff();
         }
         log.info("Retrying {} after {} ({}), attempt {} of {}", what, delay, why, attempt + 1, properties.maxRetries());
         try {

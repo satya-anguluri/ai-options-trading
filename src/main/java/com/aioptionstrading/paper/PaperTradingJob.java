@@ -7,8 +7,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Runs every paper portfolio once: matches resting orders at a simulated venue, then ticks the
- * engine. Portfolios are independent, so one failing does not stop the others. Running the job twice
+ * Runs every paper portfolio once: cancels resting entries if the kill switch is on, matches resting
+ * orders at a simulated venue, then ticks the engine. Portfolios are independent, so one failing does not stop the others. Running the job twice
  * in a row is safe, because the engine never sends the same order twice.
  */
 public class PaperTradingJob {
@@ -38,6 +38,8 @@ public class PaperTradingJob {
             String id = runner.engine().portfolio().id();
             try {
                 if (runner.venue() != null) {
+                    // A halt cancels resting entries before they get a chance to fill.
+                    runner.engine().cancelEntriesIfHalted();
                     runner.venue().match();
                 }
                 reports.add(runner.engine().tick());

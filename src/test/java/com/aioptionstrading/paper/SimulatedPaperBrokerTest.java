@@ -9,6 +9,7 @@ import com.aioptionstrading.broker.BrokerException;
 import com.aioptionstrading.broker.BrokerOrder;
 import com.aioptionstrading.broker.BrokerOrderRequest;
 import com.aioptionstrading.broker.OptionEvent;
+import com.aioptionstrading.broker.Replacement;
 import com.aioptionstrading.market.OccSymbol;
 import com.aioptionstrading.market.OptionRight;
 import com.aioptionstrading.order.OrderStatus;
@@ -108,6 +109,86 @@ class SimulatedPaperBrokerTest {
         assertThat(done.status()).isEqualTo(OrderStatus.FILLED);
         assertThat(thin.broker.fills(done)).hasSize(3).last()
                 .satisfies(f -> assertThat(f.partial()).isFalse());
+    }
+
+    @Test
+    void aReplacementIsCheckedLikeANewOrderAndARefusalLeavesTheOriginalWorking() {
+        h.quote(SPY_CALL, "0.75", "0.90");
+        BrokerOrder resting = h.broker.submit(buy("b1", "0.80", 3));
+        h.broker.submit(buy("b2", "0.10", 1));
+
+        assertThatThrownBy(() -> h.broker.replace(resting.brokerOrderId(),
+                new Replacement("b1-r", 100, null, null)))
+                .isInstanceOf(BrokerException.Rejected.class).hasMessageContaining("buying power");
+        assertThatThrownBy(() -> h.broker.replace(resting.brokerOrderId(), new Replacement("b2", 2, null, null)))
+                .isInstanceOf(BrokerException.Rejected.class).hasMessageContaining("already used");
+        assertThat(h.broker.order(resting.brokerOrderId()).orElseThrow().status()).isEqualTo(OrderStatus.SUBMITTED);
+
+        // Its own reservation is not counted against it: the same cost at a new price is fine.
+        BrokerOrder replaced = h.broker.replace(resting.brokerOrderId(),
+                new Replacement("b1-r", 3, new BigDecimal("0.85"), null));
+        assertThat(replaced.clientOrderId()).isEqualTo("b1-r");
+    }
+
+    @Test
+    void aSettlementDelayedByAnOutageStillUsesThePriceAtTheClose() {
+        OccSymbol weekly = new OccSymbol("SPY", LocalDate.of(2026, 12, 18), OptionRight.CALL, new BigDecimal("600"));
+        h.quote(weekly, "0.75", "0.80");
+        h.broker.submit(new BrokerOrderRequest("b1", OrderType.LIMIT, TimeInForce.DAY, new BigDecimal("0.80"), 2,
+                List.of(new BrokerOrderRequest.Leg(weekly, LegSide.BUY, PositionEffect.OPEN, 1))));
+        h.quotes.underlying("SPY", "603.50", PaperHarness.at(LocalDate.of(2026, 12, 18), 15, 0));
+        h.quotes.underlying("SPY", "650.00", PaperHarness.at(LocalDate.of(2026, 12, 21), 9, 30));
+
+        h.broker.setOutage(true);
+        h.moveTo(LocalDate.of(2026, 12, 18), 16, 0);
+        h.broker.match();
+        h.broker.setOutage(false);
+        h.moveTo(LocalDate.of(2026, 12, 21), 10, 0);
+        h.broker.match();
+
+        assertThat(h.broker.optionEvents(null)).singleElement()
+                .satisfies(e -> assertThat(e.netAmount()).isEqualByComparingTo("700")); // 3.50, not 50.00
+    }
+
+    @Test
+    void anOrderInAnExpiredContractNeverFills() {
+        OccSymbol weekly = new OccSymbol("SPY", LocalDate.of(2026, 12, 18), OptionRight.CALL, new BigDecimal("600"));
+        h.quote(weekly, "0.75", "0.80");
+        BrokerOrder gtc = h.broker.submit(new BrokerOrderRequest("b1", OrderType.LIMIT, TimeInForce.GTC,
+                new BigDecimal("0.50"), 2, List.of(new BrokerOrderRequest.Leg(weekly, LegSide.BUY,
+                        PositionEffect.OPEN, 1))));
+
+        h.moveTo(LocalDate.of(2026, 12, 21), 10, 0);
+        h.quote(weekly, "0.40", "0.45"); // a stale quote that would be marketable
+        h.broker.match();
+
+        assertThat(h.broker.order(gtc.brokerOrderId()).orElseThrow().status()).isEqualTo(OrderStatus.EXPIRED);
+        assertThat(h.broker.positions()).isEmpty();
+        assertThatThrownBy(() -> h.broker.submit(new BrokerOrderRequest("b2", OrderType.LIMIT, TimeInForce.DAY,
+                new BigDecimal("0.50"), 1, List.of(new BrokerOrderRequest.Leg(weekly, LegSide.BUY,
+                        PositionEffect.OPEN, 1)))))
+                .isInstanceOf(BrokerException.Rejected.class).hasMessageContaining("expired");
+    }
+
+    @Test
+    void aWorkingMarketBuyHoldsItsCashAndNeverTakesTheAccountBelowZero() {
+        PaperHarness thin = new PaperHarness(thinPortfolio(), new FillModel(new BigDecimal("0.65"), 1));
+        thin.quote(SPY_CALL, "0.75", "0.80");
+        BrokerOrder market = thin.broker.submit(new BrokerOrderRequest("m1", OrderType.MARKET, TimeInForce.DAY, null,
+                6, List.of(new BrokerOrderRequest.Leg(SPY_CALL, LegSide.BUY, PositionEffect.OPEN, 1))));
+        assertThat(market.filledQuantity()).isEqualTo(1);
+
+        // 5 contracts at 80.65 are still held back for it.
+        assertThatThrownBy(() -> thin.broker.submit(buy("b2", "0.80", 57)))
+                .isInstanceOf(BrokerException.Rejected.class).hasMessageContaining("buying power");
+
+        thin.quote(SPY_CALL, "29.95", "30.00");
+        for (int i = 0; i < 5; i++) {
+            thin.clock.advance(Duration.ofMinutes(1));
+            thin.broker.match();
+        }
+        assertThat(thin.broker.account().cash()).isNotNegative();
+        assertThat(thin.broker.order(market.brokerOrderId()).orElseThrow().filledQuantity()).isEqualTo(2);
     }
 
     private static PaperPortfolioConfig thinPortfolio() {

@@ -184,11 +184,17 @@ public class AlpacaPaperBroker implements Broker {
             // Options come in whole contracts; fractional shares round down, since a fraction of a
             // share can't cover a contract.
             long qty = option ? reported.longValueExact() : reported.setScale(0, java.math.RoundingMode.DOWN).longValue();
+            // qty_available leaves out what working orders already reserve; when it is missing,
+            // the whole position is taken as free, as before.
+            BigDecimal reportedFree = Optional.ofNullable(decimal(p, "qty_available")).map(BigDecimal::abs)
+                    .orElse(reported).min(reported);
+            long free = reportedFree.setScale(0, java.math.RoundingMode.DOWN).longValue();
             if ("short".equals(text(p, "side"))) {
                 qty = -qty;
+                free = -free;
             }
             positions.add(new BrokerPosition(symbol, occ, qty, multiplier, decimal(p, "avg_entry_price"),
-                    decimal(p, "market_value"), decimal(p, "cost_basis")));
+                    decimal(p, "market_value"), decimal(p, "cost_basis"), free));
         }
         return positions;
     }
@@ -451,7 +457,9 @@ public class AlpacaPaperBroker implements Broker {
                 text(o, "replaced_by"),
                 optionalInstant(text(o, "submitted_at")),
                 optionalInstant(text(o, "updated_at")),
-                legs);
+                legs,
+                legs.isEmpty() ? text(o, "side") : null,
+                legs.isEmpty() ? text(o, "position_intent") : null);
     }
 
     private static final Set<String> WORKING = Set.of("new", "accepted", "pending_new", "accepted_for_bidding",

@@ -50,6 +50,15 @@ class AlpacaClientTest {
     }
 
     @Test
+    void aRetryAfterLongerThanTheBackoffCapIsStillWaitedOut() {
+        http.then(status(429, "", Map.of("Retry-After", List.of("60")))).then(ok("{}"));
+
+        client(190).get("/v2/clock", Map.of());
+
+        assertThat(clock.sleeps).containsExactly(Duration.ofSeconds(60));
+    }
+
+    @Test
     void givesUpOnReadsAfterTheRetryLimit() {
         http.then(status(500, "")).then(status(500, "")).then(status(500, "")).then(status(500, ""));
 
